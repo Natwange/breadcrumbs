@@ -12,4 +12,5 @@ Thumbs.db
 # IDE
 .idea/
 .vscode/
+.cursor/
 *.code-workspace
