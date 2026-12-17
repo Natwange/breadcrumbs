@@ -40,32 +40,43 @@ def _sentry_issue_payload(
     culprit: str,
     error_type: str,
     project_slug: str = "focusflow-server",
+    project_id: str | None = None,
     fingerprint: list[str] | None = None,
+    event_id: str | None = None,
+    include_issue_id: bool = True,
     level: str = "error",
 ) -> dict[str, Any]:
     """Realistic Sentry issue-alert style body (subset used in production)."""
+    project: dict[str, Any] = {"slug": project_slug, "name": project_slug}
+    if project_id is not None:
+        project["id"] = project_id
+    event: dict[str, Any] = {
+        "title": title,
+        "message": title,
+        "level": level,
+        "culprit": culprit,
+        "fingerprint": fingerprint or [error_type.lower(), culprit],
+        "project": project_slug,
+        "metadata": {"type": error_type, "value": title},
+    }
+    issue: dict[str, Any] = {
+        "title": title,
+        "culprit": culprit,
+        "level": level,
+        "permalink": f"https://sentry.io/issues/{issue_id}/",
+        "project": project,
+        "metadata": {"type": error_type, "title": title},
+    }
+    if include_issue_id:
+        event["issue_id"] = issue_id
+        issue["id"] = issue_id
+    if event_id is not None:
+        event["event_id"] = event_id
     return {
         "action": "triggered",
         "data": {
-            "event": {
-                "title": title,
-                "message": title,
-                "level": level,
-                "culprit": culprit,
-                "fingerprint": fingerprint or [error_type.lower(), culprit],
-                "issue_id": issue_id,
-                "project": project_slug,
-                "metadata": {"type": error_type, "value": title},
-            },
-            "issue": {
-                "id": issue_id,
-                "title": title,
-                "culprit": culprit,
-                "level": level,
-                "permalink": f"https://sentry.io/issues/{issue_id}/",
-                "project": {"slug": project_slug, "name": project_slug},
-                "metadata": {"type": error_type, "title": title},
-            },
+            "event": event,
+            "issue": issue,
             "triggered_rule": "Send a notification for high priority issues",
         },
     }
@@ -380,3 +391,202 @@ def test_webhook_org_isolation(
         db.scalars(select(Alert).where(Alert.organization_id == org_b.id)).all()
     )
     assert foreign == []
+
+
+def test_webhook_same_issue_correlates_when_title_changes(
+    client: TestClient,
+    session_factory: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = session_factory()
+    _, org, _ = seed_org_member(db, role="owner")
+    _enable_webhook(monkeypatch, org.id)
+
+    first = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="2100",
+            title="ValueError: invalid card token",
+            culprit="app.billing.charge",
+            error_type="ValueError",
+            event_id="event-aaa",
+        ),
+    )
+    second = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="2100",
+            title="ValueError: the card token was rejected upstream",
+            culprit="app.billing.charge",
+            error_type="ValueError",
+            event_id="event-bbb",
+        ),
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["incident_id"] == second.json()["incident_id"]
+
+    alerts = list(db.scalars(select(Alert).where(Alert.organization_id == org.id)).all())
+    assert len(alerts) == 2
+    assert {(a.raw_payload or {}).get("sentry_event_id") for a in alerts} == {
+        "event-aaa",
+        "event-bbb",
+    }
+
+
+def test_webhook_different_issue_ids_with_same_title_stay_separate(
+    client: TestClient,
+    session_factory: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = session_factory()
+    _, org, _ = seed_org_member(db, role="owner")
+    _enable_webhook(monkeypatch, org.id)
+
+    first = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="3101",
+            title="Elevated error rate on checkout",
+            culprit="app.checkout.charge",
+            error_type="Error",
+            project_slug="checkout-api",
+            event_id="event-3101",
+        ),
+    )
+    second = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="3102",
+            title="Elevated error rate on checkout",
+            culprit="app.checkout.refund",
+            error_type="Error",
+            project_slug="checkout-api",
+            event_id="event-3102",
+        ),
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["incident_id"] != second.json()["incident_id"]
+
+
+def test_webhook_same_issue_id_in_different_projects_stays_separate(
+    client: TestClient,
+    session_factory: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = session_factory()
+    _, org, _ = seed_org_member(db, role="owner")
+    _enable_webhook(monkeypatch, org.id)
+
+    first = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="42",
+            title="Checkout worker failed",
+            culprit="app.checkout",
+            error_type="RuntimeError",
+            project_slug="checkout-api",
+            project_id="10",
+        ),
+    )
+    second = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="42",
+            title="Inventory worker failed",
+            culprit="app.inventory",
+            error_type="RuntimeError",
+            project_slug="inventory-api",
+            project_id="11",
+        ),
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["incident_id"] != second.json()["incident_id"]
+
+
+def test_webhook_matching_fingerprint_without_issue_id_correlates(
+    client: TestClient,
+    session_factory: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = session_factory()
+    _, org, _ = seed_org_member(db, role="owner")
+    _enable_webhook(monkeypatch, org.id)
+    fingerprint = ["valueerror", "app.billing.charge"]
+
+    first = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="unused",
+            title="Billing failure A",
+            culprit="app.billing.charge",
+            error_type="ValueError",
+            project_slug="billing-api",
+            project_id="15",
+            fingerprint=fingerprint,
+            include_issue_id=False,
+            event_id="fp-event-1",
+        ),
+    )
+    second = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="unused",
+            title="Completely different billing wording",
+            culprit="app.billing.charge",
+            error_type="ValueError",
+            project_slug="billing-api",
+            project_id="15",
+            fingerprint=fingerprint,
+            include_issue_id=False,
+            event_id="fp-event-2",
+        ),
+    )
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["incident_id"] == second.json()["incident_id"]
+    assert first.json()["alert_id"] != second.json()["alert_id"]
+
+
+def test_webhook_resolved_incident_is_not_reused_for_same_issue(
+    client: TestClient,
+    session_factory: sessionmaker,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = session_factory()
+    _, org, _ = seed_org_member(db, role="owner")
+    _enable_webhook(monkeypatch, org.id)
+
+    first = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="9100",
+            title="ValueError: invalid card token",
+            culprit="app.billing.charge",
+            error_type="ValueError",
+            event_id="resolved-event-1",
+        ),
+    )
+    assert first.status_code == 201, first.text
+    incident = db.get(Incident, uuid.UUID(first.json()["incident_id"]))
+    assert incident is not None
+    incident.status = "resolved"
+    db.commit()
+
+    second = _post_sentry(
+        client,
+        _sentry_issue_payload(
+            issue_id="9100",
+            title="ValueError: invalid card token",
+            culprit="app.billing.charge",
+            error_type="ValueError",
+            event_id="resolved-event-2",
+        ),
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["incident_id"] != first.json()["incident_id"]
+    reopened = db.get(Incident, uuid.UUID(second.json()["incident_id"]))
+    assert reopened is not None
+    assert reopened.status == "open"

@@ -559,3 +559,563 @@ def test_alerts_from_multiple_tools_still_share_one_incident_via_http(
 
     alerts = list(db.scalars(select(Alert).where(Alert.organization_id == org.id)).all())
     assert len(alerts) == 2
+
+
+# ---------------------------------------------------------------------------
+# Step 2. Identity-aware correlation
+# ---------------------------------------------------------------------------
+
+
+def _rich_payload(**overrides: object) -> dict:
+    """Soft signals that, by themselves, score well above the attach threshold."""
+    payload: dict = {
+        "service": "checkout-api",
+        "alert_type": "latency",
+        "environment": "production",
+        "region": "us-east-1",
+        "project": "checkout-api",
+        "project_id": "10",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_same_issue_id_correlates_when_titles_differ(session: Session):
+    """A repeated Sentry issue stays on one open incident even if the title changes."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    shared = {
+        "project": "billing-api",
+        "project_id": "15",
+        "sentry_issue_id": "42",
+        "fingerprint": ["billing-charge"],
+        "alert_type": "ValueError",
+    }
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Billing failure A",
+        fired_at=now,
+        raw_payload={**shared, "service": "billing-api"},
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Completely different wording for the same billing outage",
+        fired_at=now + timedelta(minutes=2),
+        raw_payload={**shared, "service": "billing-worker"},
+    )
+
+    assert second.created_incident is False
+    assert second.incident.id == first.incident.id
+    assert second.factors.get("same_issue_id") == 1.0
+    assert second.method == "attached_to_open_incident"
+
+
+def test_different_issue_ids_with_similar_titles_do_not_merge(session: Session):
+    """Service, title, and time are not enough when the issue ids disagree."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    title = "Elevated error rate on checkout"
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now,
+        raw_payload=_rich_payload(
+            sentry_issue_id="111",
+            fingerprint=["checkout-typeerror"],
+        ),
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now + timedelta(minutes=1),
+        raw_payload=_rich_payload(
+            sentry_issue_id="222",
+            fingerprint=["checkout-timeout"],
+        ),
+    )
+
+    assert second.created_incident is True
+    assert second.incident.id != first.incident.id
+    assert second.factors.get("identity_conflict") == 1.0
+    assert second.factors.get("conflicting_issue_id") == 1.0
+    assert "same_issue_id" not in second.factors
+
+
+def test_matching_fingerprints_within_project_correlate(session: Session):
+    """A specific fingerprint matches across case, whitespace, and list-vs-string form."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Billing failure A",
+        fired_at=now,
+        raw_payload={
+            "service": "billing-api",
+            "project": "billing-api",
+            "project_id": "15",
+            "alert_type": "ValueError",
+            "fingerprint": [" ValueError ", "App.Billing.Charge"],
+        },
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Completely different wording for the same grouped error",
+        fired_at=now + timedelta(minutes=3),
+        raw_payload={
+            "service": "billing-worker",
+            "project": "billing-api",
+            "project_id": "15",
+            "alert_type": "TimeoutError",
+            "fingerprint": "valueerror|app.billing.charge",
+        },
+    )
+
+    assert second.created_incident is False
+    assert second.incident.id == first.incident.id
+    assert second.factors.get("same_fingerprint") == 1.0
+    assert "same_issue_id" not in second.factors
+
+
+def test_same_identifiers_in_different_organizations_do_not_correlate(session: Session):
+    _, org_a, _ = seed_org_member(session, role="member", email="ida@example.com")
+    _, org_b, _ = seed_org_member(session, role="member", email="idb@example.com")
+    now = datetime.now(tz=timezone.utc)
+    payload = _rich_payload(
+        sentry_issue_id="42",
+        fingerprint=["checkout-shared"],
+        sentry_event_id="event-should-not-matter",
+    )
+
+    first = _ingest(
+        session,
+        org_a.id,
+        source="sentry",
+        title="checkout latency spike",
+        fired_at=now,
+        raw_payload=payload,
+    )
+    second = _ingest(
+        session,
+        org_b.id,
+        source="sentry",
+        title="checkout latency spike",
+        fired_at=now + timedelta(minutes=1),
+        raw_payload=payload,
+    )
+
+    assert second.incident.id != first.incident.id
+    assert second.incident.organization_id == org_b.id
+    assert first.incident.organization_id == org_a.id
+
+
+def test_same_identifiers_in_different_projects_do_not_correlate(session: Session):
+    """The same issue-id string in another project is a different identity."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    title = "checkout latency spike"
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now,
+        raw_payload=_rich_payload(
+            sentry_issue_id="42",
+            fingerprint=["shared-custom-fingerprint"],
+        ),
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now + timedelta(minutes=1),
+        raw_payload=_rich_payload(
+            project="inventory-api",
+            project_id="11",
+            sentry_issue_id="42",
+            fingerprint=["shared-custom-fingerprint"],
+        ),
+    )
+
+    assert second.created_incident is True
+    assert second.incident.id != first.incident.id
+    assert second.factors.get("identity_conflict") == 1.0
+
+
+def test_missing_identifiers_are_not_treated_as_matches(session: Session):
+    """Empty issue ids and fingerprints must not count as equal identifiers.
+
+    Rich non-identity evidence can still group the alerts. That path is the
+    existing service / type / message correlation, not an identity match.
+    """
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+
+    first = _ingest(
+        session,
+        org.id,
+        source="datadog",
+        title="checkout latency spike",
+        fired_at=now,
+        raw_payload=_rich_payload(
+            sentry_issue_id="  ",
+            issue_id=None,
+            fingerprint="",
+            sentry_event_id="",
+        ),
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="datadog",
+        title="checkout latency spike",
+        fired_at=now + timedelta(minutes=2),
+        raw_payload=_rich_payload(
+            sentry_issue_id=None,
+            fingerprint=[],
+            event_id="   ",
+        ),
+    )
+
+    assert second.created_incident is False
+    assert second.incident.id == first.incident.id
+    assert "same_issue_id" not in second.factors
+    assert "same_fingerprint" not in second.factors
+    assert "identity_conflict" not in second.factors
+
+
+def test_missing_identifiers_do_not_merge_unrelated_alerts(session: Session):
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="zzzz-alpha-quark-splitting",
+        fired_at=now,
+        raw_payload={
+            "service": "alpha-svc",
+            "project": "alpha",
+            "alert_type": "TypeError",
+            "sentry_issue_id": None,
+            "fingerprint": None,
+        },
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="midnight-database-backup-lag",
+        fired_at=now + timedelta(minutes=1),
+        raw_payload={
+            "service": "beta-svc",
+            "project": "beta",
+            "alert_type": "TimeoutError",
+            "sentry_issue_id": "",
+            "fingerprint": [],
+        },
+    )
+
+    assert second.incident.id != first.incident.id
+    assert "same_issue_id" not in second.factors
+    assert "same_fingerprint" not in second.factors
+
+
+def test_conflicting_issue_id_and_fingerprint_do_not_merge(session: Session):
+    """A shared fingerprint loses when the issue ids disagree."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    title = "checkout latency spike"
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now,
+        raw_payload=_rich_payload(
+            sentry_issue_id="1",
+            fingerprint=["shared-fp-billing"],
+        ),
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now + timedelta(minutes=1),
+        raw_payload=_rich_payload(
+            sentry_issue_id="2",
+            fingerprint=["shared-fp-billing"],
+        ),
+    )
+
+    assert second.created_incident is True
+    assert second.incident.id != first.incident.id
+    assert second.factors.get("identity_conflict") == 1.0
+    assert second.factors.get("conflicting_issue_id") == 1.0
+    assert "same_fingerprint" not in second.factors
+    assert "same_issue_id" not in second.factors
+
+
+def test_same_issue_id_wins_when_fingerprint_changes(session: Session):
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Billing failure A",
+        fired_at=now,
+        raw_payload={
+            "service": "billing-api",
+            "project": "billing-api",
+            "sentry_issue_id": "7",
+            "fingerprint": ["old-grouping"],
+            "alert_type": "ValueError",
+        },
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Completely different wording for the same billing outage",
+        fired_at=now + timedelta(minutes=4),
+        raw_payload={
+            "service": "billing-api",
+            "project": "billing-api",
+            "sentry_issue_id": "7",
+            "fingerprint": ["new-grouping"],
+            "alert_type": "ValueError",
+        },
+    )
+
+    assert second.created_incident is False
+    assert second.incident.id == first.incident.id
+    assert second.factors.get("same_issue_id") == 1.0
+    assert second.factors.get("conflicting_fingerprint") == 1.0
+
+
+def test_different_event_ids_for_same_issue_are_both_stored(session: Session):
+    """An event id is one occurrence. Matching the issue must not drop the new alert."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    base = {
+        "service": "billing-api",
+        "project": "billing-api",
+        "sentry_issue_id": "5",
+        "fingerprint": ["billing-charge"],
+        "alert_type": "ValueError",
+    }
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="ValueError: invalid card token",
+        fired_at=now,
+        raw_payload={**base, "sentry_event_id": "event-1"},
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="ValueError: card was declined",
+        fired_at=now + timedelta(minutes=1),
+        raw_payload={**base, "sentry_event_id": "event-2"},
+    )
+
+    assert second.incident.id == first.incident.id
+    alerts = list(session.scalars(select(Alert).where(Alert.organization_id == org.id)).all())
+    assert len(alerts) == 2
+    assert {((a.raw_payload or {}).get("sentry_event_id")) for a in alerts} == {
+        "event-1",
+        "event-2",
+    }
+    assert first.alert.id != second.alert.id
+
+
+def test_event_id_is_not_compared_as_an_issue_id(session: Session):
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Disk full on the worker host",
+        fired_at=now,
+        raw_payload={
+            "service": "worker",
+            "project": "worker",
+            "alert_type": "IOError",
+            "sentry_event_id": "abc",
+        },
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="Search index corrupt",
+        fired_at=now + timedelta(minutes=1),
+        raw_payload={
+            "service": "search",
+            "project": "search",
+            "alert_type": "CorruptionError",
+            "sentry_issue_id": "abc",
+        },
+    )
+
+    assert second.incident.id != first.incident.id
+    assert "same_issue_id" not in second.factors
+
+
+def test_same_issue_on_resolved_incident_opens_a_new_incident(session: Session):
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    payload = {
+        "service": "checkout-api",
+        "project": "checkout-api",
+        "sentry_issue_id": "7",
+        "fingerprint": ["checkout-latency"],
+        "alert_type": "latency",
+        "environment": "production",
+        "region": "us-east-1",
+    }
+
+    resolved = Incident(
+        organization_id=org.id,
+        title="checkout latency spike",
+        status="resolved",
+        detected_at=now - timedelta(hours=3),
+        resolved_at=now - timedelta(hours=1),
+        metadata_={"service": "checkout-api", "environment": "production", "region": "us-east-1"},
+    )
+    session.add(resolved)
+    session.flush()
+    session.add(
+        Alert(
+            organization_id=org.id,
+            incident_id=resolved.id,
+            source="sentry",
+            title="checkout latency spike",
+            status="resolved",
+            fired_at=now - timedelta(hours=3),
+            raw_payload=payload,
+        )
+    )
+    session.commit()
+
+    result = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="checkout latency spike",
+        fired_at=now,
+        raw_payload=payload,
+    )
+
+    assert result.created_incident is True
+    assert result.incident.id != resolved.id
+    assert result.incident.status == "open"
+
+
+def test_generic_fingerprint_is_not_strong_evidence(session: Session):
+    """Sentry's ``{{ default }}`` placeholder must not glue unrelated issues together."""
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="zzzz-alpha-quark-splitting",
+        fired_at=now,
+        raw_payload={
+            "service": "alpha-svc",
+            "project": "api",
+            "project_id": "3",
+            "alert_type": "TypeError",
+            "fingerprint": ["{{ default }}"],
+        },
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title="midnight-database-backup-lag",
+        fired_at=now + timedelta(minutes=1),
+        raw_payload={
+            "service": "beta-svc",
+            "project": "api",
+            "project_id": "3",
+            "alert_type": "TimeoutError",
+            "fingerprint": ["{{ default }}"],
+        },
+    )
+
+    assert second.incident.id != first.incident.id
+    assert "same_fingerprint" not in second.factors
+
+
+def test_payload_with_two_issue_ids_does_not_match_either(session: Session):
+    _, org, _ = seed_org_member(session, role="member")
+    now = datetime.now(tz=timezone.utc)
+    title = "Elevated error rate on checkout"
+
+    first = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now,
+        raw_payload=_rich_payload(sentry_issue_id="1", fingerprint=["fp-one"]),
+    )
+    second = _ingest(
+        session,
+        org.id,
+        source="sentry",
+        title=title,
+        fired_at=now + timedelta(minutes=1),
+        raw_payload=_rich_payload(
+            sentry_issue_id="1",
+            issue_id="2",
+            fingerprint=["fp-one"],
+        ),
+    )
+
+    assert second.incident.id != first.incident.id
+    assert second.factors.get("identity_conflict") == 1.0
+    assert "same_issue_id" not in second.factors
+
+
+def test_identity_conflict_dilutes_score_but_does_not_zero_it():
+    """Different issue ids are not a permanent ban.
+
+    Dilution keeps today's soft signals under the attach threshold while
+    leaving a positive score a later evidence signal can build on.
+    """
+    from app.services.alert_correlation import _dilute_for_identity_conflict
+
+    diluted = _dilute_for_identity_conflict(1.0, 1.15)
+    assert diluted > 0
+    assert diluted < 0.55
