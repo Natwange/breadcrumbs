@@ -107,6 +107,27 @@ def test_readiness_gate_passes_with_high_evidence():
     assert result.ready is True
 
 
+def test_readiness_gate_attempts_when_only_evidence_is_diagnostic():
+    pack = _pack(high=0, medium=0, uncertain=0, low=1)
+    item = pack.evidence_groups["low_sample"][0]
+    item["title"] = "KeyError: 'user_id'"
+    item["content"] = (
+        "exception chain (oldest cause first):\n"
+        "1. raised KeyError: 'user_id'\n"
+        "   stack:\n"
+        "   - in_app app/services/session_store.py load_session:88"
+    )
+    result = ReasoningReadinessGate().assess(pack)
+    assert result.ready is True
+
+
+def test_readiness_gate_stays_closed_for_a_single_undiagnostic_item():
+    pack = _pack(high=0, medium=0, uncertain=0, low=1)
+    result = ReasoningReadinessGate().assess(pack)
+    assert result.ready is False
+    assert result.reasoning_status == REASONING_STATUS_INSUFFICIENT_EVIDENCE
+
+
 def test_unsupported_claims_rejected():
     output = ReasoningOutput(
         executive_summary="summary",

@@ -7,7 +7,10 @@ from typing import Any
 
 from app.services.incident_reasoning.reasoning_schema import SCHEMA_VERSION
 
-PROMPT_VERSION = "1.0"
+PROMPT_VERSION = "1.1"
+
+_EVIDENCE_CONTENT_LIMIT = 1500
+_TRUNCATION_NOTE = "\n[truncated]"
 
 _DATA_START = "<<<UNTRUSTED_DATA>>>"
 _DATA_END = "<<<END_UNTRUSTED_DATA>>>"
@@ -33,6 +36,14 @@ def build_system_prompt() -> str:
         "is_estimate on hypotheses and impacts.\n"
         "- Every hypothesis MUST cite supporting_evidence_ids from the provided "
         "evidence list only. List contradicting_evidence_ids when available.\n"
+        "- Distinguish three levels. Enough information to attempt an investigation "
+        "is not enough to support a root-cause hypothesis, and supporting a "
+        "hypothesis is not the same as verifying it.\n"
+        "- A stack trace, exception chain, breadcrumb, or alert symptom is a clue. "
+        "It does not prove the root cause.\n"
+        "- hypotheses may be an empty list. When the evidence does not support a "
+        "cause, leave hypotheses empty, say what is uncertain in executive_summary, "
+        "and list gaps in missing_evidence. Alternative explanations are allowed.\n"
         "- If evidence is weak, state insufficient evidence in executive_summary "
         "and populate missing_evidence.\n"
         "- Risky actions (restart, rollback, config change) require "
@@ -48,6 +59,21 @@ def build_system_prompt() -> str:
         "requires_human_approval, supporting_evidence_ids}]\n"
         "missing_evidence: [{category, description, rationale}]"
     )
+
+
+def bound_evidence_content(content: str, limit: int = _EVIDENCE_CONTENT_LIMIT) -> str:
+    """Keep the leading diagnostic text and record when the rest is cut.
+
+    The limit stays in place. Exception chains are written at the start of
+    Sentry evidence so this cut keeps them and drops the tail.
+    """
+    text = content or ""
+    if len(text) <= limit:
+        return text
+    keep = limit - len(_TRUNCATION_NOTE)
+    if keep < 1:
+        return _TRUNCATION_NOTE[:limit]
+    return text[:keep].rstrip() + _TRUNCATION_NOTE
 
 
 def _wrap(label: str, content: str) -> str:
@@ -82,7 +108,7 @@ def build_user_prompt(pack: Any) -> str:
             lines.append(
                 f"- id={e['evidence_id']} [{e.get('relevance_label')}] "
                 f"{e.get('source')}/{e.get('evidence_type')}: {e.get('title')}\n"
-                f"  {e.get('content', '')[:1500]}"
+                f"  {bound_evidence_content(e.get('content', ''))}"
             )
         return "\n".join(lines) or "(none)"
 

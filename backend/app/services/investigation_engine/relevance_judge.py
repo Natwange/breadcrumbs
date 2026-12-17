@@ -28,6 +28,10 @@ from app.services.investigation_engine.relevance_schema import (
     RelevanceSchemaError,
     parse_judgments,
 )
+from app.services.sentry_diagnostics import (
+    is_placeholder_alert_text,
+    text_has_diagnostic_detail,
+)
 
 # Rough Claude pricing (USD per token) for cost estimation only. Values are
 # order-of-magnitude and configurable; they are not used for any logic.
@@ -245,20 +249,39 @@ class RelevanceJudge:
         for item in evidence_items:
             eid = str(item["evidence_id"])
             etype = (item.get("evidence_type") or "").lower()
-            text = f"{item.get('title', '')} {item.get('content', '')}".lower()
+            visible = f"{item.get('title', '')} {item.get('content', '')}"
+            text = visible.lower()
+            diagnostic = text_has_diagnostic_detail(visible)
+            placeholder = etype == "alert" and is_placeholder_alert_text(visible) and not diagnostic
 
-            if affected_l and affected_l in text:
+            if affected_l and affected_l in text and not placeholder:
                 relevance, confidence = "high", "medium"
                 reason = f"Mentions affected service {affected}"
+            elif diagnostic:
+                relevance, confidence = "high", "medium"
+                reason = (
+                    "Includes exception, stack, or request detail for this incident. "
+                    "That detail is useful, not proof of the root cause."
+                )
             elif etype in _FALLBACK_HIGH_TYPES:
                 relevance, confidence = "high", "low"
                 reason = f"Evidence type {etype} is typically incident-critical"
+            elif etype == "alert" and not placeholder:
+                relevance, confidence = "medium", "medium"
+                reason = (
+                    "Alert is associated with this incident and describes a symptom, "
+                    "even though it does not name the affected service."
+                )
             elif etype in _FALLBACK_MEDIUM_TYPES:
                 relevance, confidence = "medium", "low"
                 reason = f"Evidence type {etype} provides supporting context"
             else:
                 relevance, confidence = "low", "low"
-                reason = "Peripheral evidence with weak incident signal"
+                reason = (
+                    "No diagnostic detail is available for this alert."
+                    if placeholder
+                    else "Peripheral evidence with weak incident signal"
+                )
 
             judgments[eid] = RelevanceJudgment(
                 evidence_id=eid,

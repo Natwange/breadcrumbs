@@ -32,6 +32,22 @@ from app.services.investigation_engine.timeline_builder import TimelineBuilder
 from app.services.vector_search.similarity_service import SimilarityContext, SimilarityService
 
 
+def _alert_evidence_content(alert: Alert) -> str:
+    """Prefer the redacted diagnostic text over the short alert title.
+
+    Metadata alone is not evidence. The string returned here is what the
+    relevance judge, the evidence pack, and the reasoning prompt read.
+    """
+    raw = alert.raw_payload if isinstance(alert.raw_payload, dict) else {}
+    diagnostic = raw.get("diagnostic_text")
+    if isinstance(diagnostic, str) and diagnostic.strip():
+        return diagnostic.strip()
+    content = (alert.description or alert.title or "").strip()
+    if not content:
+        content = f"Alert from {alert.source}"
+    return content
+
+
 @dataclass
 class InvestigationResult:
     run: InvestigationRun
@@ -275,9 +291,7 @@ class InvestigationRunner:
     @staticmethod
     def _alert_to_evidence_item(alert: Alert) -> dict:
         observed = alert.fired_at or alert.created_at
-        content = (alert.description or alert.title or "").strip()
-        if not content:
-            content = f"Alert from {alert.source}"
+        content = _alert_evidence_content(alert)
         return {
             "source": alert.source or "alert",
             "evidence_type": "alert",

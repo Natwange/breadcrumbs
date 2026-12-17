@@ -21,6 +21,7 @@ from app.services.investigation_engine.knowledge_context_builder import (
     KnowledgeContextBuilder,
 )
 from app.services.knowledge_builder.secret_redactor import redact_secrets
+from app.services.sentry_diagnostics import text_has_diagnostic_detail
 from app.services.vector_search.similarity_service import SimilarityContext, SimilarityService
 
 # Approximate token budget via characters (~4 chars per token).
@@ -79,6 +80,10 @@ def _sort_key(item: EvidencePackItem) -> tuple:
     return (ts, item.evidence_id)
 
 
+def _is_diagnostic_item(item: EvidencePackItem) -> bool:
+    return text_has_diagnostic_detail(f"{item.title} {item.content}")
+
+
 def _fit_budget(
     items: list[EvidencePackItem],
     budget_chars: int,
@@ -105,12 +110,14 @@ def _fit_budget(
         remaining = budget_chars - used
         if remaining < 120:
             break
+        note = "\n[truncated]"
+        room = max(remaining - len(item.title) - len(note) - 20, 40)
         short = EvidencePackItem(
             evidence_id=item.evidence_id,
             source=item.source,
             evidence_type=item.evidence_type,
             title=item.title,
-            content=(item.content[: max(remaining - len(item.title) - 20, 80)] + "…"),
+            content=item.content[:room].rstrip() + note,
             relevance_label=item.relevance_label,
             observed_at=item.observed_at,
             summarized=True,
@@ -249,11 +256,14 @@ class EvidencePackBuilder:
         medium_kept, med_sum = _fit_budget(grouped["medium"], medium_budget)
         uncertain_kept, unc_sum = _fit_budget(grouped["uncertain"], uncertain_budget)
 
-        # Low: sample at most 2 recent items if they add signal (e.g. contradict).
+        # Low: at most 2 items. Diagnostic alerts come first so a stack is not
+        # dropped in favor of newer noise. The 800-character cap stays.
         low_sample: list[EvidencePackItem] = []
         if grouped["low"]:
-            low_sorted = sorted(grouped["low"], key=_sort_key, reverse=True)[:2]
-            low_kept, _ = _fit_budget(low_sorted, 800)
+            diagnostic = [item for item in grouped["low"] if _is_diagnostic_item(item)]
+            other = [item for item in grouped["low"] if not _is_diagnostic_item(item)]
+            other_recent = sorted(other, key=_sort_key, reverse=True)
+            low_kept, _ = _fit_budget((diagnostic + other_recent)[:2], 800)
             low_sample = low_kept
 
         valid_ids = {i.evidence_id for i in unique_items}

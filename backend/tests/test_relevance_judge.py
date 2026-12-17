@@ -294,3 +294,95 @@ def test_runner_populates_relevance_via_fallback(session: Session):
     assert run.relevance_tracking["relevance_source"] == RELEVANCE_SOURCE_FALLBACK
     assert run.relevance_tracking["schema_version"]
     assert run.relevance_tracking["prompt_version"]
+
+
+def test_fallback_keeps_symptom_alert_without_service_name():
+    items = [
+        {
+            "evidence_id": "latency",
+            "source": "datadog",
+            "evidence_type": "alert",
+            "title": "High p95 latency",
+            "content": "High p95 latency",
+        }
+    ]
+    judge = RelevanceJudge(llm_client=_RecordingClient(raw="[]", enabled=False))
+    outcome = judge.judge_batch(
+        items,
+        incident=Incident(title="Backend latency spike", status="open"),
+        alerts=[],
+        plan=None,
+        context=_context("backend"),
+        timeline_events=[],
+        runbooks=[],
+    )
+    judgment = outcome.judgments["latency"]
+    assert judgment.relevance == "medium"
+    assert judgment.source == RELEVANCE_SOURCE_FALLBACK
+
+
+def test_fallback_marks_stack_detail_useful_but_not_proof():
+    items = [
+        {
+            "evidence_id": "stack",
+            "source": "sentry",
+            "evidence_type": "alert",
+            "title": "KeyError: 'user_id'",
+            "content": (
+                "exception chain (oldest cause first):\n"
+                "1. raised KeyError: 'user_id'\n"
+                "   stack:\n"
+                "   - in_app app/services/session_store.py load_session:88"
+            ),
+        }
+    ]
+    judge = RelevanceJudge(llm_client=_RecordingClient(raw="[]", enabled=False))
+    outcome = judge.judge_batch(
+        items,
+        incident=Incident(title="KeyError", status="open"),
+        alerts=[],
+        plan=None,
+        context=_context("auth-api"),
+        timeline_events=[],
+        runbooks=[],
+    )
+    judgment = outcome.judgments["stack"]
+    assert judgment.relevance == "high"
+    assert "not proof of the root cause" in judgment.reason
+
+
+def test_fallback_leaves_placeholder_alert_low():
+    items = [
+        {
+            "evidence_id": "empty",
+            "source": "sentry",
+            "evidence_type": "alert",
+            "title": "Sentry alert",
+            "content": "Sentry alert",
+        }
+    ]
+    judge = RelevanceJudge(llm_client=_RecordingClient(raw="[]", enabled=False))
+    outcome = judge.judge_batch(
+        items,
+        incident=Incident(title="Sentry alert", status="open"),
+        alerts=[],
+        plan=None,
+        context=_context("auth-api"),
+        timeline_events=[],
+        runbooks=[],
+    )
+    assert outcome.judgments["empty"].relevance == "low"
+
+
+def test_relevance_prompt_treats_missing_service_name_as_still_relevant():
+    prompt = build_prompt(
+        incident=Incident(title="t", status="open"),
+        alerts=[],
+        plan=None,
+        context=_context(),
+        evidence_items=_evidence_items("a"),
+        timeline_events=[],
+        runbooks=[],
+    )
+    assert "does not name the affected service" in prompt.system
+    assert "not proof of the root cause" in prompt.system

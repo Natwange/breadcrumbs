@@ -37,6 +37,7 @@ from app.services.incident_reasoning.reasoning_schema import (
     ReasoningSchemaError,
     parse_reasoning_output,
 )
+from app.services.sentry_diagnostics import text_has_diagnostic_detail
 from app.services.vector_search.similarity_service import SimilarityContext
 
 _COST_PER_INPUT = 3.0 / 1_000_000
@@ -54,21 +55,33 @@ class ReadinessResult:
 
 
 class ReasoningReadinessGate:
-    """Decide whether there is enough evidence for full Claude reasoning."""
+    """Decide whether an investigation attempt is worth making.
+
+    Three questions stay separate:
+
+    1. Is there enough information to attempt an investigation?
+    2. Is there enough information to support a root-cause hypothesis?
+    3. Is there enough information to verify a root cause?
+
+    This gate answers only the first. A single alert with a real symptom or
+    diagnostic detail is enough to attempt. A stack trace does not verify a
+    cause. Claude may still return no hypothesis. Evidence with no diagnostic
+    detail, and a pile of low or uncertain noise without any high-relevance
+    item, stays insufficient.
+    """
 
     def assess(self, pack: EvidencePack) -> ReadinessResult:
         groups = pack.evidence_groups
         high = len(groups.get("high", []))
         medium = len(groups.get("medium", []))
         uncertain = len(groups.get("uncertain", []))
-        low = len(groups.get("low_sample", [])) + max(
-            0, pack.budget_summary.get("total_evidence", 0)
-            - high
-            - len(groups.get("medium", []))
-            - len(groups.get("uncertain", []))
-        )
-        total = pack.budget_summary.get("total_evidence", high + medium + uncertain + low)
+        total = pack.budget_summary.get("total_evidence", 0)
+        if not total:
+            total = high + medium + uncertain + len(groups.get("low_sample", []))
+        # low_sample is a subset of the low items already counted in total.
+        low = max(0, total - high - medium - uncertain)
         low_uncertain = uncertain + low
+        diagnostic = _pack_has_diagnostic_detail(groups)
 
         if total == 0:
             return ReadinessResult(
@@ -78,9 +91,16 @@ class ReasoningReadinessGate:
                 missing_evidence=self._suggest_missing(pack, reason="no evidence collected"),
             )
 
-        # No high relevance and majority low/uncertain -> insufficient.
+        # Noise without a symptom or diagnostic detail cannot start an attempt.
+        # Diagnostic detail still can, even when it is the only evidence and
+        # was labeled low. Majority noise without that detail stays closed.
         non_high = medium + uncertain + low
-        if high == 0 and non_high > 0 and low_uncertain >= non_high * 0.5:
+        if (
+            high == 0
+            and not diagnostic
+            and non_high > 0
+            and low_uncertain >= non_high * 0.5
+        ):
             return ReadinessResult(
                 ready=False,
                 reasoning_status=REASONING_STATUS_INSUFFICIENT_EVIDENCE,
@@ -88,7 +108,8 @@ class ReasoningReadinessGate:
                 low_uncertain_count=low_uncertain,
                 total_count=total,
                 missing_evidence=self._suggest_missing(
-                    pack, reason="no high-relevance evidence; majority low/uncertain"
+                    pack,
+                    reason="not enough information to attempt an investigation",
                 ),
             )
 
@@ -123,6 +144,15 @@ class ReasoningReadinessGate:
                 )
             )
         return suggestions
+
+
+def _pack_has_diagnostic_detail(groups: dict[str, Any]) -> bool:
+    for key in ("high", "medium", "uncertain", "low_sample"):
+        for item in groups.get(key, []):
+            visible = f"{item.get('title', '')} {item.get('content', '')}"
+            if text_has_diagnostic_detail(visible):
+                return True
+    return False
 
 
 @dataclass
@@ -366,9 +396,10 @@ class ReasoningEngine:
         affected = pack.context.get("affected_service") or "the affected service"
         missing = readiness.missing_evidence
         summary = (
-            f"Insufficient evidence to run full incident analysis for {affected}. "
+            f"Insufficient evidence to attempt an investigation for {affected}. "
             f"Collected {readiness.total_count} item(s) with {readiness.high_count} high-relevance. "
-            "Gather additional telemetry before drawing conclusions."
+            "Meaningful diagnostic information is unavailable, so no root-cause "
+            "hypothesis is supported or verified."
         )
         return ReasoningOutput(
             executive_summary=summary,
@@ -391,7 +422,8 @@ class ReasoningEngine:
             title=f"rule_based_fallback: {affected} degradation",
             description=(
                 f"Limited automated analysis for '{pack.incident.get('title')}'. "
-                f"Top signals from {len(pack.valid_evidence_ids)} evidence item(s)."
+                f"Top signals from {len(pack.valid_evidence_ids)} evidence item(s). "
+                "This attempts an investigation. It does not verify a root cause."
             ),
             supporting_evidence_ids=evidence_ids,
             confidence="low",

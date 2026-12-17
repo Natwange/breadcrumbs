@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.schemas.investigation_engine import AlertIngestRequest
+from app.services.sentry_diagnostics import extract_sentry_diagnostics
 
 _ALLOWED_SOURCES = frozenset(
     {"datadog", "render", "new_relic", "manual_demo", "sentry"}
@@ -190,7 +191,12 @@ def extract_sentry_correlation_metadata(body: dict[str, Any]) -> dict[str, Any]:
     for key, value in optional.items():
         if value is not None:
             metadata[key] = value
+    # Diagnostic facts are redacted and bounded. They do not replace identity keys.
+    metadata.update(extract_sentry_diagnostics(body))
     return metadata
+
+
+_UNSAFE_REQUEST_KEYS = frozenset({"headers", "cookies", "data", "env", "query_string"})
 
 
 def _fill_missing_sentry_metadata(raw: dict[str, Any]) -> None:
@@ -200,6 +206,9 @@ def _fill_missing_sentry_metadata(raw: dict[str, Any]) -> None:
         if value is None:
             continue
         current = raw.get(key)
+        if key == "request" and isinstance(current, dict) and _UNSAFE_REQUEST_KEYS & set(current):
+            raw[key] = value
+            continue
         if current is None or (isinstance(current, str) and not current.strip()):
             raw[key] = value
 

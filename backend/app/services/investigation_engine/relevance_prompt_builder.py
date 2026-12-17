@@ -20,7 +20,7 @@ from app.services.investigation_engine.relevance_schema import (
 )
 
 # Bump when the prompt wording/structure changes.
-PROMPT_VERSION = "1.0"
+PROMPT_VERSION = "1.1"
 
 _DATA_START = "<<<UNTRUSTED_DATA>>>"
 _DATA_END = "<<<END_UNTRUSTED_DATA>>>"
@@ -48,6 +48,15 @@ def build_system_prompt() -> str:
         "- Do not invent facts. Base every judgment only on the provided material. "
         "If there is not enough information, use relevance \"uncertain\".\n"
         "- Do not assign numeric scores. Use only the allowed categorical values.\n"
+        "- Evidence in this batch is already associated with the incident.\n"
+        "- An alert is relevant to the incident's symptoms even when its text "
+        "does not name the affected service. Do not mark that alert low for "
+        "that reason alone.\n"
+        "- Exception chains, stack frames, request context, and dependency names "
+        "make an alert diagnostically useful. That usefulness is not proof of "
+        "the root cause. Use high or medium.\n"
+        "- A placeholder alert with no exception, frames, request, or symptom "
+        "description may be low.\n"
         "- Return JSON ONLY, with no prose, no markdown, no code fences.\n"
         "\n"
         "OUTPUT FORMAT: a JSON array where each element is exactly:\n"
