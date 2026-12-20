@@ -29,6 +29,7 @@ from app.services.investigation_engine.investigation_planner import Investigatio
 from app.services.investigation_engine.knowledge_context_builder import KnowledgeContextBuilder
 from app.services.investigation_engine.relevance_judge import RelevanceJudge
 from app.services.investigation_engine.timeline_builder import TimelineBuilder
+from app.services.knowledge_builder.secret_redactor import redact_secrets
 from app.services.vector_search.similarity_service import SimilarityContext, SimilarityService
 
 
@@ -138,39 +139,75 @@ class InvestigationRunner:
             raw_items: list[dict] = [
                 self._alert_to_evidence_item(alert) for alert in alerts
             ]
+            collector_runs: list[CollectorRun] = []
             for step in plan_payload.get("steps", []):
                 collector_name = step.get("collector")
                 if not collector_name:
                     continue
-                collector = self._collectors.get(collector_name)
-                if collector is None:
-                    continue
 
                 target = step.get("target_service") or context.affected_service or "unknown"
+                step_started = datetime.now(tz=timezone.utc)
                 collector_run = CollectorRun(
                     organization_id=organization_id,
                     investigation_run_id=run.id,
-                    collector_type=getattr(collector, "name", collector_name),
-                    status="running",
-                    started_at=now,
+                    collector_type=collector_name,
+                    status="pending",
+                    step_order=step.get("order"),
+                    action=step.get("action"),
+                    target_service=target,
+                    evidence_retrieved=0,
+                    evidence_accepted=0,
+                    started_at=step_started,
                 )
                 db.add(collector_run)
                 db.flush()
+                collector_runs.append(collector_run)
 
+                collector = self._collectors.get(collector_name)
+                skip_reason = self._skip_reason(collector_name, collector, target, alert_context)
+                if skip_reason:
+                    collector_run.status = "skipped"
+                    collector_run.status_reason = skip_reason
+                    collector_run.completed_at = datetime.now(tz=timezone.utc)
+                    collector_run.result_summary = "Collection was not attempted"
+                    continue
+
+                if collector is None:
+                    collector_run.status = "skipped"
+                    collector_run.status_reason = "Unsupported collector"
+                    collector_run.completed_at = datetime.now(tz=timezone.utc)
+                    collector_run.result_summary = "Collection was not attempted"
+                    continue
+
+                collector_run.status = "running"
+                db.flush()
                 try:
                     items = collector.collect(target, start_time, end_time, alert_context)
-                    raw_items.extend(items)
-                    collector_run.status = "completed"
+                    tagged = [self._tag_collector_item(item, collector_run.id) for item in items]
+                    raw_items.extend(tagged)
+                    collector_run.evidence_retrieved = len(items)
                     collector_run.completed_at = datetime.now(tz=timezone.utc)
-                    collector_run.result_summary = f"Collected {len(items)} item(s)"
+                    if items:
+                        collector_run.status = "succeeded"
+                        collector_run.result_summary = f"Retrieved {len(items)} item(s)"
+                    else:
+                        collector_run.status = "no_evidence"
+                        collector_run.result_summary = "Collection returned no evidence"
                 except Exception as exc:  # noqa: BLE001
                     collector_run.status = "failed"
                     collector_run.completed_at = datetime.now(tz=timezone.utc)
-                    collector_run.error = str(exc)
+                    safe_error = _safe_execution_text(str(exc))
+                    collector_run.error = safe_error
+                    collector_run.status_reason = safe_error
+                    collector_run.result_summary = "Collection failed"
 
             normalized = self._normalizer.normalize_many(raw_items)
             validated = [e for e in normalized if self._validator.validate(e).valid]
             deduped = self._deduplicate(validated)
+            accepted_counts = self._accepted_counts(deduped)
+            for collector_run in collector_runs:
+                if collector_run.status in {"succeeded", "no_evidence"}:
+                    collector_run.evidence_accepted = accepted_counts.get(str(collector_run.id), 0)
 
             # Persist evidence first so each row has a stable id to judge.
             item_by_evidence: dict[str, Evidence] = {}
@@ -186,6 +223,7 @@ class InvestigationRunner:
                     content=item["content"],
                     deduplication_key=dedup_key,
                     metadata_=item.get("metadata"),
+                    collector_run_id=_collector_run_id(item),
                     observed_at=item.get("observed_at"),
                 )
                 evidence_rows.append(row)
@@ -265,7 +303,8 @@ class InvestigationRunner:
                 f"Collected {len(evidence_rows)} evidence item(s), "
                 f"{len(timeline_events)} timeline event(s), "
                 f"{similar_count} similar memory match(es), "
-                f"reasoning={run.reasoning_status}"
+                f"reasoning={run.reasoning_status}, "
+                f"diagnosis={run.diagnostic_outcome}"
             )
             db.commit()
             db.refresh(run)
@@ -273,7 +312,7 @@ class InvestigationRunner:
         except Exception as exc:
             run.status = "failed"
             run.completed_at = datetime.now(tz=timezone.utc)
-            run.summary = f"Investigation failed: {exc}"
+            run.summary = f"Investigation failed: {_safe_execution_text(str(exc))}"
             db.commit()
             db.refresh(run)
             raise
@@ -314,6 +353,40 @@ class InvestigationRunner:
         digest = hashlib.sha256("|".join(parts).encode()).hexdigest()
         return digest[:32]
 
+    def _skip_reason(
+        self,
+        collector_name: str,
+        collector: object | None,
+        target: str,
+        alert_context: dict,
+    ) -> str | None:
+        if collector is None:
+            return self._collectors.unavailable_reason(collector_name) or "Unsupported collector"
+        checker = getattr(collector, "skip_reason", None)
+        if callable(checker):
+            reason = checker(target, alert_context)
+            if isinstance(reason, str) and reason.strip():
+                return reason.strip()
+        return None
+
+    @staticmethod
+    def _tag_collector_item(item: dict, collector_run_id: uuid.UUID) -> dict:
+        row = dict(item)
+        metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), dict) else {}
+        metadata["collector_run_id"] = str(collector_run_id)
+        row["metadata"] = metadata
+        return row
+
+    @staticmethod
+    def _accepted_counts(items: list[dict]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for item in items:
+            metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            collector_run_id = metadata.get("collector_run_id")
+            if isinstance(collector_run_id, str) and collector_run_id:
+                counts[collector_run_id] = counts.get(collector_run_id, 0) + 1
+        return counts
+
     def _deduplicate(self, items: list[dict]) -> list[dict]:
         seen: set[str] = set()
         result: list[dict] = []
@@ -324,3 +397,23 @@ class InvestigationRunner:
             seen.add(key)
             result.append(item)
         return result
+
+
+def _safe_execution_text(text: str) -> str:
+    """Redact secrets from collector errors before they are stored or shown."""
+    cleaned = redact_secrets(text or "").redacted_text
+    cleaned = cleaned.replace("\n", " ").strip()
+    if len(cleaned) > 500:
+        return cleaned[:499] + "…"
+    return cleaned or "Collection failed"
+
+
+def _collector_run_id(item: dict) -> uuid.UUID | None:
+    metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    raw = metadata.get("collector_run_id")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return None

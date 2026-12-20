@@ -51,6 +51,34 @@ class SlackDraftOut(BaseModel):
     status: str
 
 
+class CollectionStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    step_order: int | None = None
+    action: str | None = None
+    collector: str
+    target_service: str | None = None
+    status: str
+    status_reason: str | None = None
+    evidence_retrieved: int | None = None
+    evidence_accepted: int | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class MissingEvidenceOut(BaseModel):
+    category: str
+    description: str
+    rationale: str = ""
+
+
+class PlanningExclusionOut(BaseModel):
+    collector: str
+    reason: str
+    detail: str = ""
+
+
 class InvestigationRunDetailOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -71,6 +99,10 @@ class InvestigationRunDetailOut(BaseModel):
     executive_summary: str | None = None
     reasoning_status: str | None = None
     reasoning_tracking: dict | None = None
+    diagnostic_outcome: str | None = None
+    missing_evidence: list[MissingEvidenceOut] = []
+    collection_steps: list[CollectionStepOut] = []
+    planning_exclusions: list[PlanningExclusionOut] = []
 
 
 DemoAlertSource = Literal["datadog", "render", "new_relic", "manual_demo"]

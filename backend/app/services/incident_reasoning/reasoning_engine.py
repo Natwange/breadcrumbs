@@ -35,8 +35,10 @@ from app.services.incident_reasoning.reasoning_schema import (
     ReasoningImpact,
     ReasoningOutput,
     ReasoningSchemaError,
+    diagnostic_outcome_for,
     parse_reasoning_output,
 )
+from app.services.knowledge_builder.secret_redactor import redact_secrets
 from app.services.sentry_diagnostics import text_has_diagnostic_detail
 from app.services.vector_search.similarity_service import SimilarityContext
 
@@ -470,6 +472,10 @@ class ReasoningEngine:
         run.executive_summary = output.executive_summary
         run.reasoning_status = reasoning_status
         run.reasoning_tracking = tracking
+        run.missing_evidence = _stored_missing_evidence(output.missing_evidence)
+        run.diagnostic_outcome = diagnostic_outcome_for(
+            reasoning_status, len(output.hypotheses)
+        )
 
         hypotheses: list[Hypothesis] = []
         for rank, hyp in enumerate(output.hypotheses, start=1):
@@ -526,3 +532,24 @@ class ReasoningEngine:
             hypotheses=hypotheses,
             slack_draft=slack,
         )
+
+
+def _stored_missing_evidence(items: list[MissingEvidence]) -> list[dict[str, str]]:
+    """Keep gap findings as bounded, redacted text. They are not commands."""
+    stored: list[dict[str, str]] = []
+    for item in items[:20]:
+        stored.append(
+            {
+                "category": _safe_model_text(item.category, 80),
+                "description": _safe_model_text(item.description, 500),
+                "rationale": _safe_model_text(item.rationale, 500),
+            }
+        )
+    return stored
+
+
+def _safe_model_text(value: str, limit: int) -> str:
+    text = redact_secrets(value or "").redacted_text.strip()
+    if len(text) > limit:
+        return text[: limit - 1] + "…"
+    return text

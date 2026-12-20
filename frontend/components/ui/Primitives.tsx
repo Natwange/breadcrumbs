@@ -53,11 +53,17 @@ export function Section({
 
 export function StatusBadge({ status }: { status: string }) {
   const tone =
-    status === "completed" || status === "resolved" || status === "approved"
+    status === "completed" ||
+    status === "succeeded" ||
+    status === "resolved" ||
+    status === "approved"
       ? "badge-ok"
       : status === "failed" || status === "rejected" || status === "firing"
         ? "badge-bad"
-        : status === "running" || status === "open" || status === "pending"
+        : status === "running" ||
+            status === "open" ||
+            status === "pending" ||
+            status === "skipped"
           ? "badge-warn"
           : "badge-neutral";
 

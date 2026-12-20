@@ -136,9 +136,39 @@ export interface InvestigationRun {
   timeline_count: number;
 }
 
+export interface CollectionStep {
+  id: string;
+  step_order: number | null;
+  action: string | null;
+  collector: string;
+  target_service: string | null;
+  status: string;
+  status_reason: string | null;
+  evidence_retrieved: number | null;
+  evidence_accepted: number | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface MissingEvidenceItem {
+  category: string;
+  description: string;
+  rationale: string;
+}
+
+export interface PlanningExclusion {
+  collector: string;
+  reason: string;
+  detail: string;
+}
+
 export interface InvestigationRunDetail extends InvestigationRun {
   executive_summary: string | null;
   reasoning_status: string | null;
+  diagnostic_outcome: string | null;
+  missing_evidence: MissingEvidenceItem[];
+  collection_steps: CollectionStep[];
+  planning_exclusions: PlanningExclusion[];
   hypothesis: {
     id: string;
     title: string;

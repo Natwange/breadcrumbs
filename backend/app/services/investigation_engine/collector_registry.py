@@ -23,6 +23,8 @@ class CollectorRegistry:
     def __init__(self, settings: Settings | None = None) -> None:
         settings = settings or get_settings()
         self._by_name: dict[str, Collector] = {}
+        self._github_credentials = bool(settings.github_token)
+        self._render_credentials = bool(settings.render_api_key)
 
         github_client = GithubClient(settings)
         if github_client.enabled:
@@ -40,6 +42,22 @@ class CollectorRegistry:
 
     def get(self, name: str) -> Collector | None:
         return self._by_name.get(name)
+
+    def unavailable_reason(self, name: str) -> str:
+        """Explain why a planned collector cannot be attempted.
+
+        Returns a stable reason only when the cause is known. Credential
+        values are never included.
+        """
+        if self.get(name) is not None:
+            return ""
+        if name == GITHUB_COLLECTOR and not self._github_credentials:
+            return "Missing integration credentials"
+        if name == RENDER_COLLECTOR and not self._render_credentials:
+            return "Missing integration credentials"
+        if name not in {GITHUB_COLLECTOR, RENDER_COLLECTOR}:
+            return "Unsupported collector"
+        return "Integration disabled"
 
     def names(self) -> list[str]:
         return list(self._by_name.keys())

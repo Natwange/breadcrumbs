@@ -89,9 +89,36 @@ class InvestigationPlanner:
             )
         )
 
+        exclusions: list[dict] = []
+        planned_collectors = {s.collector for s in steps if s.collector}
+        if RENDER_COLLECTOR not in planned_collectors:
+            if not context.affected_service:
+                exclusions.append(
+                    {
+                        "collector": RENDER_COLLECTOR,
+                        "reason": "Unresolved target service",
+                        "detail": (
+                            "Render collection was not planned because the "
+                            "affected service was unresolved."
+                        ),
+                    }
+                )
+            else:
+                exclusions.append(
+                    {
+                        "collector": RENDER_COLLECTOR,
+                        "reason": "Not included in the investigation plan",
+                        "detail": (
+                            "Render collection was not planned because this "
+                            "service has no Render dependency in the current plan."
+                        ),
+                    }
+                )
+
         return {
             "affected_service": context.affected_service,
             "direct_dependencies": context.direct_dependencies,
+            "exclusions": exclusions,
             "steps": [
                 {
                     "order": s.order,

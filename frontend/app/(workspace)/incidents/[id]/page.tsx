@@ -7,6 +7,7 @@ import AlertCards from "@/components/incidents/AlertCards";
 import EvidenceByRelevance from "@/components/incidents/EvidenceByRelevance";
 import HypothesesSection from "@/components/incidents/HypothesesSection";
 import ImpactSection from "@/components/incidents/ImpactSection";
+import InvestigationFindings from "@/components/incidents/InvestigationFindings";
 import InvestigationProgress from "@/components/incidents/InvestigationProgress";
 import PostmortemSection from "@/components/incidents/PostmortemSection";
 import SlackDraftSection from "@/components/incidents/SlackDraftSection";
@@ -193,6 +194,10 @@ export default function IncidentDetailPage() {
           onStart={handleStart}
           starting={starting}
         />
+      </Section>
+
+      <Section title="Investigation findings">
+        <InvestigationFindings run={workspace.run} />
       </Section>
 
       <Section title="Evidence">

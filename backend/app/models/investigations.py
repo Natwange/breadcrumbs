@@ -31,6 +31,12 @@ class InvestigationRun(UUIDMixin, OrganizationScopedMixin, TimestampMixin, Base)
     executive_summary: Mapped[str | None] = mapped_column(Text)
     reasoning_status: Mapped[str | None] = mapped_column(String(50), index=True)
     reasoning_tracking: Mapped[dict | None] = mapped_column(JSONType)
+    # Diagnostic result, separate from run.status. A completed run can still
+    # leave the cause unconfirmed. verified_root_cause is reserved and is not
+    # assigned by the current reasoning path.
+    diagnostic_outcome: Mapped[str | None] = mapped_column(String(50), index=True)
+    # Claude or fallback gap list. Stored as data for a later planner; never executed.
+    missing_evidence: Mapped[list | None] = mapped_column(JSONType)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -59,6 +65,12 @@ class CollectorRun(UUIDMixin, OrganizationScopedMixin, TimestampMixin, Base):
     )
     collector_type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)
+    step_order: Mapped[int | None] = mapped_column(Integer)
+    action: Mapped[str | None] = mapped_column(String(100))
+    target_service: Mapped[str | None] = mapped_column(String(255))
+    evidence_retrieved: Mapped[int | None] = mapped_column(Integer)
+    evidence_accepted: Mapped[int | None] = mapped_column(Integer)
+    status_reason: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result_summary: Mapped[str | None] = mapped_column(Text)

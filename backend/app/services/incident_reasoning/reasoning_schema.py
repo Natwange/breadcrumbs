@@ -14,6 +14,24 @@ REASONING_STATUS_COMPLETE = "complete"
 REASONING_STATUS_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
 REASONING_STATUS_FALLBACK = "fallback"
 
+DIAGNOSTIC_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+DIAGNOSTIC_UNCONFIRMED_HYPOTHESES = "unconfirmed_hypotheses"
+DIAGNOSTIC_NO_SUPPORTED_HYPOTHESIS = "no_supported_hypothesis"
+DIAGNOSTIC_VERIFIED_ROOT_CAUSE = "verified_root_cause"
+
+
+def diagnostic_outcome_for(reasoning_status: str, hypothesis_count: int) -> str:
+    """Map a finished reasoning attempt to a diagnostic outcome.
+
+    A high-confidence hypothesis is still unconfirmed. The current engine has
+    no causation check, so this function never returns verified_root_cause.
+    """
+    if reasoning_status == REASONING_STATUS_INSUFFICIENT_EVIDENCE:
+        return DIAGNOSTIC_INSUFFICIENT_EVIDENCE
+    if hypothesis_count > 0:
+        return DIAGNOSTIC_UNCONFIRMED_HYPOTHESES
+    return DIAGNOSTIC_NO_SUPPORTED_HYPOTHESIS
+
 IMPACT_LEVELS = frozenset({"critical", "high", "medium", "low", "unknown"})
 ACTION_RISK_LEVELS = frozenset({"low", "medium", "high"})
 

@@ -13,6 +13,7 @@ from app.core.roles import CAN_READ, CAN_WRITE_CONTENT
 from app.deps import CurrentOrganization, DbSession, require_org_role
 from app.models import (
     Alert,
+    CollectorRun,
     Evidence,
     Hypothesis,
     Incident,
@@ -26,6 +27,7 @@ from app.models import (
 )
 from app.schemas.investigation_engine import (
     AlertOut,
+    CollectionStepOut,
     EvidenceOut,
     HypothesisOut,
     IncidentImpactOut,
@@ -34,6 +36,8 @@ from app.schemas.investigation_engine import (
     InvestigationPlanOut,
     InvestigationRunDetailOut,
     InvestigationRunStartOut,
+    MissingEvidenceOut,
+    PlanningExclusionOut,
     PostmortemSummaryOut,
     SlackDraftOut,
     SuggestedActionOut,
@@ -91,6 +95,18 @@ def _run_detail(
             SlackDraft.organization_id == organization_id,
         )
     )
+    collection_rows = list(
+        db.scalars(
+            select(CollectorRun)
+            .where(
+                CollectorRun.investigation_run_id == run.id,
+                CollectorRun.organization_id == organization_id,
+            )
+            .order_by(CollectorRun.step_order.asc().nullslast(), CollectorRun.created_at.asc())
+        ).all()
+    )
+    plan_steps = plan.steps if plan is not None and isinstance(plan.steps, dict) else {}
+    exclusions = plan_steps.get("exclusions") if isinstance(plan_steps, dict) else None
 
     return InvestigationRunDetailOut(
         id=run.id,
@@ -110,7 +126,68 @@ def _run_detail(
         executive_summary=run.executive_summary,
         reasoning_status=run.reasoning_status,
         reasoning_tracking=run.reasoning_tracking,
+        diagnostic_outcome=run.diagnostic_outcome,
+        missing_evidence=_missing_evidence_out(run.missing_evidence),
+        collection_steps=[
+            CollectionStepOut(
+                id=row.id,
+                step_order=row.step_order,
+                action=row.action,
+                collector=row.collector_type,
+                target_service=row.target_service,
+                status=row.status,
+                status_reason=row.status_reason or row.error,
+                evidence_retrieved=row.evidence_retrieved,
+                evidence_accepted=row.evidence_accepted,
+                started_at=row.started_at,
+                completed_at=row.completed_at,
+            )
+            for row in collection_rows
+        ],
+        planning_exclusions=_planning_exclusions_out(exclusions),
     )
+
+
+def _missing_evidence_out(raw: object) -> list[MissingEvidenceOut]:
+    if not isinstance(raw, list):
+        return []
+    items: list[MissingEvidenceOut] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        category = str(entry.get("category") or "").strip()
+        description = str(entry.get("description") or "").strip()
+        if not category or not description:
+            continue
+        items.append(
+            MissingEvidenceOut(
+                category=category,
+                description=description,
+                rationale=str(entry.get("rationale") or "").strip(),
+            )
+        )
+    return items
+
+
+def _planning_exclusions_out(raw: object) -> list[PlanningExclusionOut]:
+    if not isinstance(raw, list):
+        return []
+    items: list[PlanningExclusionOut] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        collector = str(entry.get("collector") or "").strip()
+        reason = str(entry.get("reason") or "").strip()
+        if not collector or not reason:
+            continue
+        items.append(
+            PlanningExclusionOut(
+                collector=collector,
+                reason=reason,
+                detail=str(entry.get("detail") or "").strip(),
+            )
+        )
+    return items
 
 
 @router.post(

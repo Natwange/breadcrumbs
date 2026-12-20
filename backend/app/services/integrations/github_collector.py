@@ -63,6 +63,15 @@ class GithubCollector:
 
         return evidence
 
+    def skip_reason(self, service_name: str, alert_context: dict) -> str | None:
+        """Return why GitHub cannot be queried, or None when a repo is known."""
+        if self._resolve_repo(service_name, alert_context):
+            return None
+        target = (service_name or "").strip().lower()
+        if not target or target == "unknown":
+            return "Unresolved target service"
+        return "Missing repository mapping"
+
     def _resolve_repo(self, service_name: str, alert_context: dict) -> str:
         hint = (alert_context or {}).get("github_repo")
         if isinstance(hint, str) and "/" in hint:
