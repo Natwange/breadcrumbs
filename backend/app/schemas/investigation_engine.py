@@ -103,6 +103,7 @@ class InvestigationRunDetailOut(BaseModel):
     missing_evidence: list[MissingEvidenceOut] = []
     collection_steps: list[CollectionStepOut] = []
     planning_exclusions: list[PlanningExclusionOut] = []
+    resolution_context: dict | None = None
 
 
 DemoAlertSource = Literal["datadog", "render", "new_relic", "manual_demo"]

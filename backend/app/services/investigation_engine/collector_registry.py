@@ -13,6 +13,7 @@ from app.services.integrations.github_client import GithubClient
 from app.services.integrations.github_collector import GithubCollector
 from app.services.integrations.render_client import RenderClient
 from app.services.integrations.render_collector import RenderCollector
+from app.services.investigation_engine.context_resolver import RESOLUTION_RESOLVED
 from app.services.investigation_engine.knowledge_context_builder import InvestigationContext
 
 GITHUB_COLLECTOR = "github_collector"
@@ -65,9 +66,24 @@ class CollectorRegistry:
     def build_alert_context(
         self, context: InvestigationContext, alerts: list
     ) -> dict:
+        resolution = context.resolution or {}
+        repository = resolution.get("repository") or {}
+        provider_service = resolution.get("provider_service") or {}
+        provider_value = provider_service.get("value") if isinstance(provider_service.get("value"), dict) else {}
+        repo_authorized = repository.get("status") == RESOLUTION_RESOLVED and bool(repository.get("value"))
+        provider_authorized = (
+            provider_service.get("status") == RESOLUTION_RESOLVED and bool(provider_value)
+        )
         return {
             "affected_service": context.affected_service,
             "direct_dependencies": context.direct_dependencies,
             "alert_titles": [a.title for a in alerts],
             "external_providers": context.external_providers,
+            "github_repo": repository.get("value") if repo_authorized else None,
+            "github_repo_authorized": repo_authorized,
+            "repository_status": repository.get("status"),
+            "render_service_id": provider_value.get("id") if provider_authorized else None,
+            "render_service_name": provider_value.get("name") if provider_authorized else None,
+            "release": (resolution.get("release") or {}).get("value"),
+            "collection_window": resolution.get("collection_window"),
         }

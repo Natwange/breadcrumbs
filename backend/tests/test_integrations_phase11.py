@@ -224,7 +224,9 @@ def test_github_collector_raises_collector_error_on_http_failure():
 def test_collector_failure_does_not_fail_investigation_run(session_factory: sessionmaker):
     db = session_factory()
     _, org, _ = seed_org_member(db, role="member")
-    _seed_knowledge_graph(db, org.id)
+    services = _seed_knowledge_graph(db, org.id)
+    services["backend"].metadata_ = {"github_repo": "acme/backend"}
+    db.commit()
     incident = _seed_incident_with_alert(db, org.id)
 
     registry = CollectorRegistry()
@@ -254,14 +256,16 @@ def test_collector_failure_does_not_fail_investigation_run(session_factory: sess
 def test_real_github_collector_evidence_persisted_in_run(session_factory: sessionmaker):
     db = session_factory()
     _, org, _ = seed_org_member(db, role="member")
-    _seed_knowledge_graph(db, org.id)
+    services = _seed_knowledge_graph(db, org.id)
+    services["backend"].metadata_ = {"github_repo": "acme/backend"}
+    db.commit()
     incident = _seed_incident_with_alert(db, org.id)
 
     registry = CollectorRegistry()
     client = GithubClient(_github_settings(), transport=_github_transport())
     registry.register(
         "github_collector",
-        GithubCollector(client, default_repo="acme/backend"),
+        GithubCollector(client, default_repo=""),
     )
     runner = InvestigationRunner(collectors=registry)
 

@@ -167,7 +167,13 @@ def test_empty_collection_is_no_evidence(session_factory: sessionmaker):
 def test_failed_collector_does_not_stop_other_collectors(session_factory: sessionmaker):
     db = session_factory()
     _, org, _ = seed_org_member(db, role="member")
-    _seed_knowledge_graph(db, org.id)
+    services = _seed_knowledge_graph(db, org.id)
+    services["backend"].metadata_ = {
+        "hosting_provider": "render",
+        "provider_service_id": "srv-backend",
+        "provider_service_name": "backend",
+    }
+    db.commit()
     incident = _seed_incident_with_alert(db, org.id)
 
     result = _run_with_collectors(

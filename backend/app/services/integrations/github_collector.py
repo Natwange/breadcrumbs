@@ -67,18 +67,28 @@ class GithubCollector:
         """Return why GitHub cannot be queried, or None when a repo is known."""
         if self._resolve_repo(service_name, alert_context):
             return None
+        status = (alert_context or {}).get("repository_status")
+        if status == "ambiguous":
+            return "Ambiguous repository mapping"
         target = (service_name or "").strip().lower()
         if not target or target == "unknown":
             return "Unresolved target service"
         return "Missing repository mapping"
 
     def _resolve_repo(self, service_name: str, alert_context: dict) -> str:
-        hint = (alert_context or {}).get("github_repo")
-        if isinstance(hint, str) and "/" in hint:
+        context = alert_context or {}
+        hint = context.get("github_repo")
+        if context.get("github_repo_authorized") and isinstance(hint, str) and "/" in hint:
             return hint
+        # Direct collector calls may still pass owner/repo as the service name.
+        # Investigation runs authorize the repository through alert context.
+        if context.get("github_repo_authorized") is False:
+            return ""
         if "/" in (service_name or ""):
             return service_name
-        return self._default_repo
+        if context.get("github_default_authorized") and self._default_repo:
+            return self._default_repo
+        return ""
 
     def _resolve_branch(self, alert_context: dict) -> str | None:
         branch = (alert_context or {}).get("github_branch")

@@ -169,6 +169,7 @@ export interface InvestigationRunDetail extends InvestigationRun {
   missing_evidence: MissingEvidenceItem[];
   collection_steps: CollectionStep[];
   planning_exclusions: PlanningExclusion[];
+  resolution_context: Record<string, unknown> | null;
   hypothesis: {
     id: string;
     title: string;

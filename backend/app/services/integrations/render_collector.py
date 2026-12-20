@@ -60,23 +60,33 @@ class RenderCollector:
                 evidence.append(normalized)
         return evidence
 
+    def skip_reason(self, service_name: str, alert_context: dict) -> str | None:
+        context = alert_context or {}
+        if context.get("render_service_id") or context.get("render_service_name"):
+            return None
+        target = (service_name or "").strip().lower()
+        if not target or target in {"unknown", "render"}:
+            return "Unresolved provider service identifier"
+        return None
+
     def _match_service(
         self, service_name: str, services: list[dict], alert_context: dict
     ) -> dict | None:
-        wanted_id = (alert_context or {}).get("render_service_id")
+        context = alert_context or {}
+        wanted_id = context.get("render_service_id")
         if wanted_id:
             for svc in services:
                 if str(svc.get("id")) == str(wanted_id):
                     return svc
-        name_lower = (service_name or "").lower()
+            return None
+        wanted_name = context.get("render_service_name") or service_name
+        name_lower = str(wanted_name or "").lower()
+        if not name_lower or name_lower in {"unknown", "render"}:
+            return None
         for svc in services:
             if str(svc.get("name") or "").lower() == name_lower:
                 return svc
-        for svc in services:
-            if name_lower and name_lower in str(svc.get("name") or "").lower():
-                return svc
-        # Fall back to the first service when only one is configured.
-        return services[0] if len(services) == 1 else None
+        return None
 
     def _service_health(self, name: str, service: dict) -> dict:
         suspended = service.get("suspended")

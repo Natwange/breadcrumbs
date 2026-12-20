@@ -145,6 +145,7 @@ def _run_detail(
             for row in collection_rows
         ],
         planning_exclusions=_planning_exclusions_out(exclusions),
+        resolution_context=run.resolution_context,
     )
 
 

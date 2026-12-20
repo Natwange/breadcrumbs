@@ -148,7 +148,12 @@ def test_planner_uses_dependencies(session: Session):
     targets = {s["target_service"] for s in plan["steps"] if s.get("target_service")}
 
     assert "github_collector" in collectors
-    assert "render_collector" in collectors
+    assert "render_collector" not in collectors
+    assert any(
+        item.get("collector") == "render_collector"
+        and item.get("reason") == "Not included in the investigation plan"
+        for item in plan.get("exclusions") or []
+    )
     assert "supabase" not in targets  # no fake dependency-metrics collectors
     assert services["backend"].name in targets
     assert "fake_metrics_collector" not in collectors

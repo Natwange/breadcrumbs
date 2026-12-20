@@ -37,6 +37,9 @@ class InvestigationRun(UUIDMixin, OrganizationScopedMixin, TimestampMixin, Base)
     diagnostic_outcome: Mapped[str | None] = mapped_column(String(50), index=True)
     # Claude or fallback gap list. Stored as data for a later planner; never executed.
     missing_evidence: Mapped[list | None] = mapped_column(JSONType)
+    # Snapshot of service, repository, release, and path resolution for this run.
+    # Later mapping changes do not rewrite this record.
+    resolution_context: Mapped[dict | None] = mapped_column(JSONType)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

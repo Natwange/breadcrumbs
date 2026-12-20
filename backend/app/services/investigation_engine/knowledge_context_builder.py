@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from app.models import Alert, Incident
+from app.services.investigation_engine.context_resolver import (
+    RESOLUTION_CANDIDATE,
+    RESOLUTION_RESOLVED,
+    InvestigationContextResolver,
+)
 from app.services.knowledge_builder.knowledge_graph_service import KnowledgeGraphService
 
 
@@ -21,14 +27,20 @@ class InvestigationContext:
     external_providers: list[str] = field(default_factory=list)
     architecture_summary: str = ""
     possible_blast_radius: list[str] = field(default_factory=list)
+    resolution: dict = field(default_factory=dict)
 
 
 _EXTERNAL_TYPES = frozenset({"database", "hosting", "external", "saas", "cloud"})
 
 
 class KnowledgeContextBuilder:
-    def __init__(self, graph_service: KnowledgeGraphService | None = None) -> None:
+    def __init__(
+        self,
+        graph_service: KnowledgeGraphService | None = None,
+        resolver: InvestigationContextResolver | None = None,
+    ) -> None:
         self._graph = graph_service or KnowledgeGraphService()
+        self._resolver = resolver or InvestigationContextResolver(self._graph)
 
     def build(
         self,
@@ -36,10 +48,24 @@ class KnowledgeContextBuilder:
         organization_id: uuid.UUID,
         incident: Incident,
         alerts: list[Alert],
+        *,
+        investigation_started_at: datetime | None = None,
     ) -> InvestigationContext:
         snapshot = self._graph.get_graph(db, organization_id)
         service_by_name = {s.name.lower(): s for s in snapshot.services}
-        affected = self._resolve_affected_service(incident, alerts)
+        started = investigation_started_at or incident.detected_at or incident.created_at
+        resolution = self._resolver.resolve(
+            db,
+            organization_id,
+            incident,
+            alerts,
+            investigation_started_at=started or datetime.now(tz=timezone.utc),
+        )
+        affected_field = resolution.get("affected_service") or {}
+        affected = None
+        if affected_field.get("status") in {RESOLUTION_RESOLVED, RESOLUTION_CANDIDATE}:
+            value = affected_field.get("value")
+            affected = str(value) if value else None
 
         direct: set[str] = set()
         indirect: set[str] = set()
@@ -101,19 +127,5 @@ class KnowledgeContextBuilder:
             external_providers=sorted(set(external)),
             architecture_summary=architecture_summary,
             possible_blast_radius=sorted(blast),
+            resolution=resolution,
         )
-
-    def _resolve_affected_service(
-        self, incident: Incident, alerts: list[Alert]
-    ) -> str | None:
-        meta = incident.metadata_ or {}
-        if meta.get("affected_service"):
-            return str(meta["affected_service"])
-
-        for alert in alerts:
-            payload = alert.raw_payload or {}
-            for key in ("service", "service_name", "entity", "host"):
-                if payload.get(key):
-                    return str(payload[key])
-
-        return None

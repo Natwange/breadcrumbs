@@ -22,6 +22,10 @@ export default function InvestigationFindings({
   const steps = run.collection_steps ?? [];
   const exclusions = run.planning_exclusions ?? [];
   const missing = run.missing_evidence ?? [];
+  const resolution = run.resolution_context ?? null;
+  const affected = resolutionField(resolution, "affected_service");
+  const repository = resolutionField(resolution, "repository");
+  const release = resolutionField(resolution, "release");
   const outcome = run.diagnostic_outcome
     ? OUTCOME_LABELS[run.diagnostic_outcome] ?? run.diagnostic_outcome
     : null;
@@ -37,6 +41,19 @@ export default function InvestigationFindings({
           {outcome ?? "No diagnostic outcome recorded for this run."}
           {run.reasoning_status ? ` · Reasoning: ${run.reasoning_status}` : ""}
         </p>
+      </div>
+
+      <div className="card">
+        <strong>Resolved context</strong>
+        {resolution ? (
+          <ul className="data-list">
+            <li>Affected service: {affected}</li>
+            <li>Repository: {repository}</li>
+            <li>Release: {release}</li>
+          </ul>
+        ) : (
+          <p className="muted small">No resolution context was recorded for this run.</p>
+        )}
       </div>
 
       <div className="card">
@@ -100,4 +117,17 @@ export default function InvestigationFindings({
       </div>
     </div>
   );
+}
+
+function resolutionField(
+  resolution: Record<string, unknown> | null,
+  key: string
+): string {
+  if (!resolution) return "unresolved";
+  const field = resolution[key];
+  if (!field || typeof field !== "object") return "unresolved";
+  const record = field as { value?: unknown; status?: unknown };
+  const status = typeof record.status === "string" ? record.status : "unresolved";
+  if (record.value == null || record.value === "") return status;
+  return `${String(record.value)} (${status})`;
 }

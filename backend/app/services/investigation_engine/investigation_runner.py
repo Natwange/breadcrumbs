@@ -119,7 +119,14 @@ class InvestigationRunner:
                 ).all()
             )
 
-            context = self._context_builder.build(db, organization_id, incident, alerts)
+            context = self._context_builder.build(
+                db,
+                organization_id,
+                incident,
+                alerts,
+                investigation_started_at=now,
+            )
+            run.resolution_context = context.resolution
             plan_payload = self._planner.create_plan(context)
             plan_row = InvestigationPlan(
                 organization_id=organization_id,
@@ -130,8 +137,7 @@ class InvestigationRunner:
             db.add(plan_row)
             db.flush()
 
-            end_time = now
-            start_time = end_time - timedelta(hours=1)
+            start_time, end_time = _collection_bounds(context.resolution, now)
             alert_context = self._collectors.build_alert_context(context, alerts)
 
             # Seed evidence from real incident alerts (e.g. Sentry) — never invent
@@ -397,6 +403,28 @@ class InvestigationRunner:
             seen.add(key)
             result.append(item)
         return result
+
+
+def _collection_bounds(resolution: dict | None, started_at: datetime) -> tuple[datetime, datetime]:
+    window = (resolution or {}).get("collection_window") or {}
+    start = _parse_bound(window.get("start"))
+    end = _parse_bound(window.get("end"))
+    if start is None or end is None or start > end:
+        end = started_at
+        start = end - timedelta(hours=1)
+    return start, end
+
+
+def _parse_bound(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _safe_execution_text(text: str) -> str:

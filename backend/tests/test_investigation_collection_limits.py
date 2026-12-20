@@ -32,12 +32,12 @@ def test_planner_skips_render_when_service_name_is_unknown():
     )
 
 
-def test_render_step_targets_the_name_render_not_the_affected_service():
+def test_render_step_is_not_planned_from_a_hardcoded_service_name():
     context = InvestigationContext(affected_service="focusflow-server")
     plan = InvestigationPlanner().create_plan(context)
     render_steps = [step for step in plan["steps"] if step["collector"] == "render_collector"]
-    assert len(render_steps) == 1
-    assert render_steps[0]["target_service"] == "render"
+    assert render_steps == []
+    assert all(step.get("target_service") != "render" for step in plan["steps"])
 
 
 def test_alert_context_does_not_carry_release_or_frames():
@@ -49,9 +49,10 @@ def test_alert_context_does_not_carry_release_or_frames():
     alert_context = CollectorRegistry(settings=_empty_settings()).build_alert_context(
         context, [_Alert()]
     )
-    assert "release" not in alert_context
+    assert alert_context["release"] is None
+    assert alert_context["github_repo"] is None
+    assert alert_context["github_repo_authorized"] is False
     assert "stack" not in alert_context
-    assert "github_repo" not in alert_context
 
 
 def test_github_collector_returns_nothing_without_a_repository_mapping():
