@@ -18,7 +18,7 @@ from fastapi import Depends, Request, status
 from fastapi.exceptions import HTTPException
 
 from app.core.config import Settings, get_settings
-from app.deps import CurrentOrganization
+from app.deps import CurrentOrganization, CurrentUser
 
 
 class RateLimiter:
@@ -67,6 +67,8 @@ def _limit_for(settings: Settings, category: str) -> int:
         "knowledge_build": settings.rate_limit_knowledge_build_per_min,
         "artifact_upload": settings.rate_limit_artifact_upload_per_min,
         "embedding_backfill": settings.rate_limit_embedding_backfill_per_min,
+        "invitation_create": settings.rate_limit_invitation_create_per_min,
+        "invitation_accept": settings.rate_limit_invitation_accept_per_min,
     }
     return mapping.get(category, 0)
 
@@ -88,6 +90,26 @@ def rate_limit(category: str):
         limit = _limit_for(settings, category)
         _limiter.check(
             f"{category}:{organization.id}",
+            limit=limit,
+            window_seconds=settings.rate_limit_window_seconds,
+        )
+
+    return _dependency
+
+
+def rate_limit_user(category: str):
+    """Rate-limit an authenticated user who may not yet belong to the target org."""
+
+    def _dependency(
+        request: Request,
+        user: CurrentUser,
+        settings: Annotated[Settings, Depends(get_settings)],
+    ) -> None:
+        if not settings.rate_limit_enabled:
+            return
+        limit = _limit_for(settings, category)
+        _limiter.check(
+            f"{category}:{user.id}",
             limit=limit,
             window_seconds=settings.rate_limit_window_seconds,
         )

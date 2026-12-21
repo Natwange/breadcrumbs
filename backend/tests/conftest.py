@@ -13,7 +13,8 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
+from app.core.rate_limit import get_rate_limiter
 from app.core.security import JWTVerifier
 from app.db.session import get_db
 from app.deps import get_verifier_dep
@@ -24,6 +25,11 @@ from app.models import (
     OrganizationMember,
     OrganizationSettings,
     UserProfile,
+)
+from app.services.supabase_auth import (
+    ConfirmedAuthIdentity,
+    EmailConfirmationError,
+    get_supabase_auth_client,
 )
 
 TEST_SECRET = "unit-test-secret-value"
@@ -40,6 +46,9 @@ def make_token(
     audience: str = TEST_AUDIENCE,
     issuer: str = TEST_ISSUER,
     expires_in: int = 3600,
+    email_confirmed: bool = True,
+    user_metadata: dict | None = None,
+    lookup_unavailable: bool = False,
 ) -> str:
     now = datetime.now(tz=timezone.utc)
     payload = {
@@ -50,8 +59,36 @@ def make_token(
         "role": "authenticated",
         "iat": now,
         "exp": now + timedelta(seconds=expires_in),
+        # Test-only signals for the mocked Auth lookup. Production lookup
+        # ignores every JWT confirmation claim.
+        "test_email_confirmed_at": now.isoformat() if email_confirmed else None,
+        "test_lookup_unavailable": lookup_unavailable,
     }
+    if user_metadata is not None:
+        payload["user_metadata"] = user_metadata
     return jwt.encode(payload, secret, algorithm="HS256")
+
+
+class TestSupabaseAuthClient:
+    """Stand-in for GET /auth/v1/user. Ignores user-controlled metadata."""
+
+    def confirmed_identity(self, access_token: str) -> ConfirmedAuthIdentity:
+        payload = jwt.decode(
+            access_token,
+            TEST_SECRET,
+            algorithms=["HS256"],
+            audience=TEST_AUDIENCE,
+            issuer=TEST_ISSUER,
+            options={"verify_exp": False},
+        )
+        if payload.get("test_lookup_unavailable"):
+            raise EmailConfirmationError("Email confirmation could not be established")
+        confirmed_at = payload.get("test_email_confirmed_at")
+        if not isinstance(confirmed_at, str) or not confirmed_at:
+            raise EmailConfirmationError(
+                "A confirmed email is required to accept an invitation"
+            )
+        return ConfirmedAuthIdentity(user_id=str(payload["sub"]), email=str(payload["email"]))
 
 
 def auth_headers(token: str, organization_id: uuid.UUID | None = None) -> dict[str, str]:
@@ -59,6 +96,19 @@ def auth_headers(token: str, organization_id: uuid.UUID | None = None) -> dict[s
     if organization_id is not None:
         headers["X-Organization-Id"] = str(organization_id)
     return headers
+
+
+@pytest.fixture(autouse=True)
+def _isolate_external_integrations(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep tests off live GitHub/Render credentials from the developer environment."""
+    monkeypatch.setenv("BREADCRUMBS_GITHUB_TOKEN", "")
+    monkeypatch.setenv("BREADCRUMBS_RENDER_API_KEY", "")
+    monkeypatch.setenv("BREADCRUMBS_GITHUB_DEFAULT_REPO", "")
+    get_settings.cache_clear()
+    get_rate_limiter().reset()
+    yield
+    get_settings.cache_clear()
+    get_rate_limiter().reset()
 
 
 @pytest.fixture()
@@ -100,6 +150,7 @@ def client(session_factory: sessionmaker[Session]) -> Iterator[TestClient]:
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_verifier_dep] = lambda: verifier
+    app.dependency_overrides[get_supabase_auth_client] = TestSupabaseAuthClient
 
     with TestClient(app) as test_client:
         yield test_client

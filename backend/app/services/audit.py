@@ -11,6 +11,8 @@ from app.models import AuditLog
 # Well-known audit actions (Phase 4).
 AUDIT_ORGANIZATION_CREATED = "organization_created"
 AUDIT_MEMBER_INVITED = "member_invited"
+AUDIT_MEMBER_INVITE_REVOKED = "member_invite_revoked"
+AUDIT_MEMBER_INVITE_ACCEPTED = "member_invite_accepted"
 AUDIT_MEMBER_ROLE_CHANGED = "member_role_changed"
 AUDIT_MEMBER_REMOVED = "member_removed"
 AUDIT_ALERT_CORRELATED = "alert_correlated"

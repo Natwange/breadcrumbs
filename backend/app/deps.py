@@ -178,6 +178,7 @@ def require_org_role(*allowed_roles: str):
 
 
 CurrentUser = Annotated[UserProfile, Depends(get_current_user)]
+CurrentClaims = Annotated[TokenClaims, Depends(get_token_claims)]
 CurrentOrganization = Annotated[Organization, Depends(get_current_organization)]
 CurrentMembership = Annotated[OrganizationMember, Depends(get_current_membership)]
 DbSession = Annotated[Session, Depends(get_db)]

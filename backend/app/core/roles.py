@@ -29,3 +29,15 @@ CAN_MANAGE_ORG: frozenset[str] = frozenset({ROLE_OWNER, ROLE_ADMIN})
 
 # Any active member (including read-only viewers).
 CAN_READ: frozenset[str] = ALL_ROLES
+
+# Invitations may never grant owner. Ownership changes stay on the member
+# role endpoint and remain subject to last-owner protection.
+INVITABLE_ROLES: frozenset[str] = frozenset({ROLE_ADMIN, ROLE_MEMBER, ROLE_VIEWER})
+
+# Roles an administrator may grant or assign. Admins cannot create other
+# admins or touch owners. The existing policy authorizes owners to grant
+# admin, member, and viewer.
+ADMIN_GRANTABLE_ROLES: frozenset[str] = frozenset({ROLE_MEMBER, ROLE_VIEWER})
+OWNER_GRANTABLE_ROLES: frozenset[str] = frozenset(
+    {ROLE_OWNER, ROLE_ADMIN, ROLE_MEMBER, ROLE_VIEWER}
+)

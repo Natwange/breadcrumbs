@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     # Expected audience claim. Supabase user tokens use "authenticated".
     supabase_jwt_audience: str = "authenticated"
 
+    # Publishable (anon) key used only as the Auth API ``apikey`` header when
+    # looking up the authenticated user. It is not a service-role secret.
+    supabase_publishable_key: str = ""
+
     @property
     def supabase_issuer(self) -> str:
         return f"{self.supabase_url.rstrip('/')}/auth/v1"
@@ -125,6 +129,10 @@ class Settings(BaseSettings):
     rate_limit_artifact_upload_per_min: int = 20
     # Embedding backfill (bulk).
     rate_limit_embedding_backfill_per_min: int = 2
+    # Organization invitation creation, keyed by organization.
+    rate_limit_invitation_create_per_min: int = 10
+    # Organization invitation acceptance, keyed by authenticated user.
+    rate_limit_invitation_accept_per_min: int = 10
 
     # Logging
     log_level: str = "INFO"

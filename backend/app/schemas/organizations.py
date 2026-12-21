@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class OrganizationSettingsOut(BaseModel):
@@ -41,12 +41,33 @@ class InvitationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    organization_id: uuid.UUID
     email: str
     role: str
     status: str
-    token: str
+    invited_by: uuid.UUID | None
     expires_at: datetime | None
+    accepted_at: datetime | None
+    revoked_at: datetime | None
     created_at: datetime
+
+
+class InvitationCreatedOut(InvitationOut):
+    token: str
+    invitation_path: str = "/organizations/invitations/accept"
+
+
+class InvitationAccept(BaseModel):
+    token: str = Field(min_length=1)
+    organization_id: uuid.UUID | None = None
+    email: str | None = None
+    role: str | None = None
+
+
+class InvitationAcceptOut(BaseModel):
+    organization_id: uuid.UUID
+    role: str
+    status: str
 
 
 class MemberRoleUpdate(BaseModel):

@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import (
@@ -45,17 +45,29 @@ class OrganizationMember(UUIDMixin, OrganizationScopedMixin, TimestampMixin, Bas
 
 class OrganizationInvitation(UUIDMixin, OrganizationScopedMixin, TimestampMixin, Base):
     __tablename__ = "organization_invitations"
+    __table_args__ = (
+        Index("ix_organization_invitations_token_hash", "token_hash", unique=True),
+        Index(
+            "uq_org_invitation_pending_email",
+            "organization_id",
+            "email",
+            unique=True,
+            sqlite_where=text("status = 'pending'"),
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
 
     email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(50), default="member", nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)
-    # Opaque invite token (a random lookup value, not a secret credential).
-    token: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # SHA-256 hex digest of the invitation token. The plaintext token is never stored.
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     invited_by: Mapped[uuid.UUID | None] = mapped_column(
         GUID, ForeignKey("user_profiles.id", ondelete="SET NULL")
     )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OrganizationSettings(UUIDMixin, OrganizationScopedMixin, TimestampMixin, Base):

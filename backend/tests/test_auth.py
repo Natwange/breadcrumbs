@@ -6,7 +6,9 @@ import uuid
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import auth_headers, make_token
+from app.core.config import Settings
+from app.core.security import JWTVerifier
+from tests.conftest import TEST_AUDIENCE, TEST_SECRET, TEST_SUPABASE_URL, auth_headers, make_token
 
 
 def test_health_is_public(client: TestClient):
@@ -115,3 +117,22 @@ def test_org_id_from_body_is_ignored(client: TestClient):
     )
     assert created.status_code == 201
     assert created.json()["organization_id"] != foreign_org
+
+
+def test_verified_jwt_does_not_treat_user_metadata_as_email_confirmation():
+    token = make_token(
+        str(uuid.uuid4()),
+        "invitee@example.com",
+        email_confirmed=False,
+        user_metadata={"email_verified": True},
+    )
+    claims = JWTVerifier(
+        Settings(
+            supabase_url=TEST_SUPABASE_URL,
+            supabase_jwt_secret=TEST_SECRET,
+            supabase_jwt_audience=TEST_AUDIENCE,
+        )
+    ).verify(token)
+    assert claims.email == "invitee@example.com"
+    assert claims.raw["user_metadata"]["email_verified"] is True
+    assert not hasattr(claims, "email_confirmed")

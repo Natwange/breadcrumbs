@@ -36,7 +36,13 @@ class AuthError(Exception):
 
 @dataclass
 class TokenClaims:
-    """Validated claims we care about from a Supabase access token."""
+    """Validated claims we care about from a Supabase access token.
+
+    ``email`` is a signed identity claim. It is not proof that the address is
+    confirmed. Supabase's standard access token does not include
+    ``email_confirmed_at``, and ``user_metadata`` is editable by the user.
+    Invitation acceptance must look up confirmation on the Auth server.
+    """
 
     subject: str
     email: str | None
@@ -98,9 +104,10 @@ class JWTVerifier:
         if not subject:
             raise AuthError("Token is missing the subject (sub) claim.")
 
+        email = payload.get("email")
         return TokenClaims(
             subject=subject,
-            email=payload.get("email"),
+            email=email if isinstance(email, str) else None,
             raw=payload,
         )
 

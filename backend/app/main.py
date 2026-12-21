@@ -3,7 +3,10 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
@@ -72,6 +75,19 @@ def create_app() -> FastAPI:
             return response
         finally:
             set_request_id(None)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError):
+        errors = []
+        redact_inputs = request.url.path.endswith("/invitations/accept")
+        for error in exc.errors():
+            item = dict(error)
+            loc = item.get("loc") or ()
+            if redact_inputs or "token" in loc:
+                item.pop("input", None)
+                item.pop("ctx", None)
+            errors.append(item)
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
     app.add_middleware(
         CORSMiddleware,
