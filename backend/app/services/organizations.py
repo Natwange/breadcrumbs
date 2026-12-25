@@ -559,6 +559,32 @@ def remove_member(
     return member
 
 
+def list_accessible_organizations(
+    db: Session, user_id: uuid.UUID
+) -> list[tuple[Organization, str]]:
+    """Return the user's active organizations and the role in each.
+
+    The query is scoped by the authenticated user id. It ignores
+    ``X-Organization-Id``. Removed memberships and deleted organizations are
+    excluded. Order matches the default organization selection: earliest
+    active membership first.
+    """
+    rows = db.execute(
+        select(Organization, OrganizationMember.role)
+        .join(
+            OrganizationMember,
+            OrganizationMember.organization_id == Organization.id,
+        )
+        .where(
+            OrganizationMember.user_id == user_id,
+            OrganizationMember.status == "active",
+            Organization.deleted_at.is_(None),
+        )
+        .order_by(OrganizationMember.created_at.asc(), Organization.id.asc())
+    ).all()
+    return [(organization, role) for organization, role in rows]
+
+
 def list_members(db: Session, organization_id: uuid.UUID) -> list[OrganizationMember]:
     stmt = (
         select(OrganizationMember)

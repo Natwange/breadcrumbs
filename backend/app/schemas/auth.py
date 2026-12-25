@@ -19,3 +19,4 @@ class CurrentUserOut(BaseModel):
     email: str
     full_name: str | None = None
     organization: OrganizationOut
+    role: str

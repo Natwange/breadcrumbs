@@ -23,6 +23,8 @@ from app.schemas.organizations import (
     InvitationCreatedOut,
     InvitationOut,
     MemberRoleUpdate,
+    OrganizationAccessOut,
+    OrganizationListOut,
     OrganizationMemberOut,
     OrganizationSettingsOut,
     OrganizationSettingsUpdate,
@@ -45,6 +47,27 @@ _owner = require_org_role(ROLE_OWNER)
 
 def _raise_org_error(exc: OrganizationError) -> None:
     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("", response_model=OrganizationListOut)
+def list_organizations(user: CurrentUser, db: DbSession) -> OrganizationListOut:
+    """List every organization the authenticated user may select.
+
+    This route does not depend on the current organization. A missing, stale,
+    or unauthorized ``X-Organization-Id`` does not change the result.
+    """
+    rows = org_service.list_accessible_organizations(db, user.id)
+    return OrganizationListOut(
+        organizations=[
+            OrganizationAccessOut(
+                id=organization.id,
+                name=organization.name,
+                slug=organization.slug,
+                role=role,
+            )
+            for organization, role in rows
+        ]
+    )
 
 
 @router.get("/settings", response_model=OrganizationSettingsOut)

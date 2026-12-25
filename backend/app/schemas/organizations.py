@@ -22,6 +22,19 @@ class OrganizationSettingsUpdate(BaseModel):
     notes: str | None = None
 
 
+class OrganizationAccessOut(BaseModel):
+    """An organization the caller may select, with their role in it."""
+
+    id: uuid.UUID
+    name: str
+    slug: str
+    role: str
+
+
+class OrganizationListOut(BaseModel):
+    organizations: list[OrganizationAccessOut]
+
+
 class OrganizationMemberOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

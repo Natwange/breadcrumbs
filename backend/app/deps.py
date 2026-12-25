@@ -88,8 +88,10 @@ def get_current_organization(
     """Resolve the active organization from the user's verified memberships.
 
     If ``X-Organization-Id`` is supplied it must correspond to an active
-    membership for this user; otherwise the request is rejected. Without the
-    header, the user's (first) active membership is used.
+    membership for this user; otherwise the request is rejected. An empty or
+    malformed value is rejected and does not fall back to the default
+    organization. Without the header, the first active membership is used,
+    ordered by membership creation time and then organization ID.
     """
     stmt = (
         select(Organization)
@@ -118,7 +120,9 @@ def get_current_organization(
             )
         return org
 
-    org = db.scalars(stmt.order_by(OrganizationMember.created_at.asc())).first()
+    org = db.scalars(
+        stmt.order_by(OrganizationMember.created_at.asc(), Organization.id.asc())
+    ).first()
     if org is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

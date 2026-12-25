@@ -24,6 +24,7 @@ def test_missing_token_returns_401(client: TestClient):
         "/investigation-runs",
         "/integrations",
         "/auth/me",
+        "/organizations",
     ):
         resp = client.get(path)
         assert resp.status_code == 401, path
