@@ -10,7 +10,9 @@ import {
   StatusBadge,
 } from "@/components/ui/Primitives";
 import {
+  captureOrganizationOperation,
   getIntegrations,
+  isIgnorableRequestError,
   testGithubIntegration,
   testRenderIntegration,
   type IntegrationsStatus,
@@ -31,7 +33,7 @@ export default function IntegrationsPage() {
         if (!active) return;
         setData(result);
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load integrations");
       } finally {
         if (active) setLoading(false);
@@ -43,16 +45,18 @@ export default function IntegrationsPage() {
   }, []);
 
   async function runTest(provider: "github" | "render") {
+    const organizationContext = captureOrganizationOperation();
     setTesting(provider);
     setTestResult(null);
     setError(null);
     try {
       const result =
         provider === "github"
-          ? await testGithubIntegration()
-          : await testRenderIntegration();
+          ? await testGithubIntegration(organizationContext)
+          : await testRenderIntegration(organizationContext);
       setTestResult(`${provider}: ${result.ok ? "OK" : "Failed"} — ${result.detail}`);
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Test failed");
     } finally {
       setTesting(null);

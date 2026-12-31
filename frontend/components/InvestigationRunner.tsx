@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  captureOrganizationOperation,
   getInvestigationRun,
+  isIgnorableRequestError,
   isTerminalRunStatus,
   startInvestigation,
   type InvestigationRunDetail,
@@ -46,7 +48,7 @@ export default function InvestigationRunner({ incidentId, incidentTitle }: Props
           return;
         }
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to poll run");
         clearTimer();
         return;
@@ -62,15 +64,17 @@ export default function InvestigationRunner({ incidentId, incidentTitle }: Props
   }, [runId, clearTimer]);
 
   const onStart = useCallback(async () => {
+    const organizationContext = captureOrganizationOperation();
     setStarting(true);
     setError(null);
     setRun(null);
     setRunId(null);
     try {
-      const started = await startInvestigation(incidentId);
+      const started = await startInvestigation(incidentId, organizationContext);
       setRunId(started.id);
       setRun(started as InvestigationRunDetail);
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to start investigation");
     } finally {
       setStarting(false);

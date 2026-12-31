@@ -10,7 +10,11 @@ import {
   PageHeader,
   StatusBadge,
 } from "@/components/ui/Primitives";
-import { listKnowledgeProposals, type KnowledgeProposal } from "@/lib/api";
+import {
+  isIgnorableRequestError,
+  listKnowledgeProposals,
+  type KnowledgeProposal,
+} from "@/lib/api";
 
 export default function KnowledgeProposalsPage() {
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([]);
@@ -25,7 +29,7 @@ export default function KnowledgeProposalsPage() {
         if (!active) return;
         setProposals(data);
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load proposals");
       } finally {
         if (active) setLoading(false);

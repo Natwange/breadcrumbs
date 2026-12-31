@@ -3,7 +3,12 @@
 import { useState } from "react";
 
 import { StatusBadge } from "@/components/ui/Primitives";
-import { generatePostmortem, type PostmortemSummary } from "@/lib/api";
+import {
+  captureOrganizationOperation,
+  generatePostmortem,
+  isIgnorableRequestError,
+  type PostmortemSummary,
+} from "@/lib/api";
 
 interface Props {
   incidentId: string;
@@ -20,12 +25,18 @@ export default function PostmortemSection({
   const [error, setError] = useState<string | null>(null);
 
   async function handleGenerate() {
+    const organizationContext = captureOrganizationOperation();
     setGenerating(true);
     setError(null);
     try {
-      const result = await generatePostmortem(incidentId);
+      const result = await generatePostmortem(
+        incidentId,
+        undefined,
+        organizationContext
+      );
       onGenerated(result);
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to generate postmortem");
     } finally {
       setGenerating(false);

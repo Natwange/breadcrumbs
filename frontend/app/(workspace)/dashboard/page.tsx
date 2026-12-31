@@ -9,7 +9,13 @@ import {
   PageHeader,
   StatusBadge,
 } from "@/components/ui/Primitives";
-import { fetchCurrentUser, listIncidents, type CurrentUser, type Incident } from "@/lib/api";
+import {
+  fetchCurrentUser,
+  isIgnorableRequestError,
+  listIncidents,
+  type CurrentUser,
+  type Incident,
+} from "@/lib/api";
 
 export default function DashboardPage() {
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -29,7 +35,7 @@ export default function DashboardPage() {
         setUser(me);
         setIncidents(list.slice(0, 5));
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load dashboard");
       } finally {
         if (active) setLoading(false);

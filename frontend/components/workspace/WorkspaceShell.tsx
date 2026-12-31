@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { useAuth } from "@/components/AuthProvider";
+import OrganizationSwitcher from "@/components/OrganizationSwitcher";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard" },
@@ -25,6 +26,7 @@ export default function WorkspaceShell({ children }: { children: React.ReactNode
             breadcrumbs
           </Link>
         </div>
+        <OrganizationSwitcher />
         <nav className="workspace-links" aria-label="Main">
           {NAV_ITEMS.map((item) => {
             const active =

@@ -1,7 +1,50 @@
+import {
+  getOrganizationAbortSignal,
+  getOrganizationRequestContext,
+  isCurrentRequestContext,
+  isLostOrganizationAccess,
+  isOrganizationScopedPath,
+  notifyOrganizationAccessLost,
+  type OrganizationRequestContext,
+} from "@/lib/organizationRuntime";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export class StaleOrganizationError extends Error {
+  constructor() {
+    super("Ignored a response from a previous organization or session");
+    this.name = "StaleOrganizationError";
+  }
+}
+
+export class MissingOrganizationContextError extends Error {
+  constructor() {
+    super("Organization context is not ready");
+    this.name = "MissingOrganizationContextError";
+  }
+}
+
+export function isIgnorableRequestError(error: unknown): boolean {
+  if (error instanceof StaleOrganizationError) return true;
+  if (error instanceof MissingOrganizationContextError) return true;
+  if (error instanceof DOMException && error.name === "AbortError") return true;
+  if (error instanceof Error && error.name === "AbortError") return true;
+  return false;
+}
 
 export interface HealthResponse {
   status: string;
@@ -20,10 +63,42 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse>
   return (await response.json()) as HealthResponse;
 }
 
+function mergeAbortSignals(
+  first?: AbortSignal,
+  second?: AbortSignal
+): AbortSignal | undefined {
+  if (!first) return second;
+  if (!second) return first;
+  if (first.aborted || second.aborted) {
+    const aborted = new AbortController();
+    aborted.abort();
+    return aborted.signal;
+  }
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  first.addEventListener("abort", onAbort, { once: true });
+  second.addEventListener("abort", onAbort, { once: true });
+  return controller.signal;
+}
+
+export function captureOrganizationOperation(): OrganizationRequestContext {
+  return getOrganizationRequestContext();
+}
+
 export async function apiFetch(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  boundContext?: OrganizationRequestContext
 ): Promise<Response> {
+  const started = boundContext ?? getOrganizationRequestContext();
+  const scoped = isOrganizationScopedPath(path);
+  if (scoped && !started.organizationId) {
+    throw new MissingOrganizationContextError();
+  }
+  if (boundContext && !isCurrentRequestContext(started, scoped)) {
+    throw new StaleOrganizationError();
+  }
+
   const headers = new Headers(options.headers);
 
   if (isSupabaseConfigured) {
@@ -36,15 +111,52 @@ export async function apiFetch(
     }
   }
 
+  if (!isCurrentRequestContext(started, scoped)) {
+    throw new StaleOrganizationError();
+  }
+
+  if (scoped && started.organizationId) {
+    headers.set("X-Organization-Id", started.organizationId);
+  } else {
+    headers.delete("X-Organization-Id");
+  }
+
   if (options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
-  return fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-    cache: "no-store",
-  });
+  const signal = mergeAbortSignals(
+    options.signal ?? undefined,
+    scoped ? getOrganizationAbortSignal() : undefined
+  );
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+      signal,
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (!isCurrentRequestContext(started, scoped)) {
+      throw new StaleOrganizationError();
+    }
+    throw error;
+  }
+
+  if (!isCurrentRequestContext(started, scoped)) {
+    throw new StaleOrganizationError();
+  }
+
+  if (response.status === 403 && scoped) {
+    const detail = await readErrorDetail(response.clone());
+    if (isLostOrganizationAccess(response.status, detail)) {
+      notifyOrganizationAccessLost(detail);
+    }
+  }
+
+  return response;
 }
 
 export interface CurrentUser {
@@ -57,17 +169,34 @@ export interface CurrentUser {
     slug: string;
     onboarding_status: string;
   };
+  role: string;
+}
+
+export interface OrganizationAccess {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+}
+
+export interface OrganizationListResponse {
+  organizations: OrganizationAccess[];
+}
+
+export async function listOrganizations(): Promise<OrganizationAccess[]> {
+  const response = await apiFetch("/organizations");
+  if (!response.ok) throw await toError(response);
+  const body = (await response.json()) as OrganizationListResponse;
+  return body.organizations ?? [];
 }
 
 export async function fetchCurrentUser(): Promise<CurrentUser> {
   const response = await apiFetch("/auth/me");
-  if (!response.ok) {
-    throw new Error(`Request failed with ${response.status}`);
-  }
+  if (!response.ok) throw await toError(response);
   return (await response.json()) as CurrentUser;
 }
 
-async function toError(response: Response): Promise<Error> {
+async function readErrorDetail(response: Response): Promise<string> {
   let detail = `Request failed with ${response.status}`;
   try {
     const body = (await response.json()) as { detail?: string };
@@ -75,7 +204,11 @@ async function toError(response: Response): Promise<Error> {
   } catch {
     // Non-JSON error body.
   }
-  return new Error(detail);
+  return detail;
+}
+
+async function toError(response: Response): Promise<ApiError> {
+  return new ApiError(response.status, await readErrorDetail(response));
 }
 
 // --- Incidents ----------------------------------------------------------------
@@ -101,23 +234,37 @@ export async function getIncident(incidentId: string): Promise<Incident> {
   return (await response.json()) as Incident;
 }
 
-export async function createIncident(payload: {
-  title: string;
-  description?: string;
-  severity?: string;
-}): Promise<Incident> {
-  const response = await apiFetch("/incidents", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export async function createIncident(
+  payload: {
+    title: string;
+    description?: string;
+    severity?: string;
+  },
+  organizationContext: OrganizationRequestContext = captureOrganizationOperation()
+): Promise<Incident> {
+  const response = await apiFetch(
+    "/incidents",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    organizationContext
+  );
   if (!response.ok) throw await toError(response);
   return (await response.json()) as Incident;
 }
 
-export async function resolveIncident(incidentId: string): Promise<Incident> {
-  const response = await apiFetch(`/incidents/${incidentId}/resolve`, {
-    method: "POST",
-  });
+export async function resolveIncident(
+  incidentId: string,
+  organizationContext: OrganizationRequestContext = captureOrganizationOperation()
+): Promise<Incident> {
+  const response = await apiFetch(
+    `/incidents/${incidentId}/resolve`,
+    {
+      method: "POST",
+    },
+    organizationContext
+  );
   if (!response.ok) throw await toError(response);
   return (await response.json()) as Incident;
 }
@@ -276,11 +423,13 @@ export async function getIncidentWorkspace(
 }
 
 export async function startInvestigation(
-  incidentId: string
+  incidentId: string,
+  organizationContext: OrganizationRequestContext = captureOrganizationOperation()
 ): Promise<InvestigationRun> {
   const response = await apiFetch(
     `/api/incidents/${incidentId}/investigation-runs`,
-    { method: "POST" }
+    { method: "POST" },
+    organizationContext
   );
   if (!response.ok) throw await toError(response);
   return (await response.json()) as InvestigationRun;
@@ -352,14 +501,26 @@ export async function getIntegrations(): Promise<IntegrationsStatus> {
   return (await response.json()) as IntegrationsStatus;
 }
 
-export async function testGithubIntegration(): Promise<{ ok: boolean; detail: string }> {
-  const response = await apiFetch("/api/integrations/github/test", { method: "POST" });
+export async function testGithubIntegration(
+  organizationContext: OrganizationRequestContext = captureOrganizationOperation()
+): Promise<{ ok: boolean; detail: string }> {
+  const response = await apiFetch(
+    "/api/integrations/github/test",
+    { method: "POST" },
+    organizationContext
+  );
   if (!response.ok) throw await toError(response);
   return (await response.json()) as { ok: boolean; detail: string };
 }
 
-export async function testRenderIntegration(): Promise<{ ok: boolean; detail: string }> {
-  const response = await apiFetch("/api/integrations/render/test", { method: "POST" });
+export async function testRenderIntegration(
+  organizationContext: OrganizationRequestContext = captureOrganizationOperation()
+): Promise<{ ok: boolean; detail: string }> {
+  const response = await apiFetch(
+    "/api/integrations/render/test",
+    { method: "POST" },
+    organizationContext
+  );
   if (!response.ok) throw await toError(response);
   return (await response.json()) as { ok: boolean; detail: string };
 }
@@ -398,12 +559,17 @@ export async function listOrganizationMembers(): Promise<OrganizationMember[]> {
 
 export async function generatePostmortem(
   incidentId: string,
-  resolutionNotes?: string
+  resolutionNotes?: string,
+  organizationContext: OrganizationRequestContext = captureOrganizationOperation()
 ): Promise<PostmortemSummary> {
-  const response = await apiFetch(`/api/incidents/${incidentId}/postmortem`, {
-    method: "POST",
-    body: JSON.stringify({ resolution_notes: resolutionNotes ?? null }),
-  });
+  const response = await apiFetch(
+    `/api/incidents/${incidentId}/postmortem`,
+    {
+      method: "POST",
+      body: JSON.stringify({ resolution_notes: resolutionNotes ?? null }),
+    },
+    organizationContext
+  );
   if (!response.ok) throw await toError(response);
   const body = (await response.json()) as { postmortem: PostmortemSummary };
   return body.postmortem;

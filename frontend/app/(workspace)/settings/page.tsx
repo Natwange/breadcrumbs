@@ -12,6 +12,7 @@ import {
 import {
   fetchCurrentUser,
   getOrganizationSettings,
+  isIgnorableRequestError,
   listOrganizationMembers,
   type CurrentUser,
   type OrganizationMember,
@@ -39,7 +40,7 @@ export default function SettingsPage() {
         setSettings(orgSettings);
         setMembers(orgMembers);
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load settings");
       } finally {
         if (active) setLoading(false);

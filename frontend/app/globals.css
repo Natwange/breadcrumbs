@@ -233,6 +233,20 @@ body {
   text-decoration: none;
 }
 
+.org-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.org-switcher .input {
+  width: 100%;
+}
+
+.org-switcher-meta {
+  margin: 0;
+}
+
 .workspace-links {
   display: flex;
   flex-direction: column;

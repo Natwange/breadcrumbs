@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { AuthProvider } from "@/components/AuthProvider";
+import { OrganizationProvider } from "@/components/OrganizationProvider";
 import SentryInit from "@/components/SentryInit";
 import "./globals.css";
 
@@ -19,7 +20,9 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body suppressHydrationWarning>
         <SentryInit />
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <OrganizationProvider>{children}</OrganizationProvider>
+        </AuthProvider>
       </body>
     </html>
   );

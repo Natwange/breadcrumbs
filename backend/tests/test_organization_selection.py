@@ -207,14 +207,19 @@ def test_invalid_and_unauthorized_selection_does_not_fall_back(
     client: TestClient, session_factory: sessionmaker[Session]
 ):
     db = session_factory()
+    now = datetime.now(tz=timezone.utc)
     user = _user(db, "selector@example.com")
     home = _org(db, "Home")
     deleted = _org(db, "Gone")
     removed_org = _org(db, "Former")
     foreign = _org(db, "Not Mine")
-    _member(db, home, user, role="owner")
-    _member(db, deleted, user, role="member")
-    removed = _member(db, removed_org, user, role="member")
+    # Give memberships distinct timestamps so the default organization is
+    # determined by creation time, not by an organization-id tie-break.
+    _member(db, home, user, role="owner", created_at=now)
+    _member(db, deleted, user, role="member", created_at=now + timedelta(seconds=1))
+    removed = _member(
+        db, removed_org, user, role="member", created_at=now + timedelta(seconds=2)
+    )
     deleted.deleted_at = datetime.now(tz=timezone.utc)
     db.commit()
 

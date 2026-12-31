@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { useAuth } from "@/components/AuthProvider";
-import { fetchCurrentUser, type CurrentUser } from "@/lib/api";
+import { fetchCurrentUser, isIgnorableRequestError, type CurrentUser } from "@/lib/api";
 
 export default function AccountPanel() {
   const { session, signOut } = useAuth();
@@ -22,7 +22,7 @@ export default function AccountPanel() {
         if (active) setMe(data);
       })
       .catch((err: unknown) => {
-        if (active) {
+        if (active && !isIgnorableRequestError(err)) {
           setError(err instanceof Error ? err.message : "Failed to load account");
         }
       })

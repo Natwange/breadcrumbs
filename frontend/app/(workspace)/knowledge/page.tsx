@@ -9,7 +9,11 @@ import {
   LoadingCard,
   PageHeader,
 } from "@/components/ui/Primitives";
-import { getKnowledgeGraph, type KnowledgeGraph } from "@/lib/api";
+import {
+  getKnowledgeGraph,
+  isIgnorableRequestError,
+  type KnowledgeGraph,
+} from "@/lib/api";
 
 export default function KnowledgePage() {
   const [graph, setGraph] = useState<KnowledgeGraph | null>(null);
@@ -24,7 +28,7 @@ export default function KnowledgePage() {
         if (!active) return;
         setGraph(data);
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load knowledge graph");
       } finally {
         if (active) setLoading(false);

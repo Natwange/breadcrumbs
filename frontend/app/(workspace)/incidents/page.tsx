@@ -10,7 +10,13 @@ import {
   PageHeader,
   StatusBadge,
 } from "@/components/ui/Primitives";
-import { createIncident, listIncidents, type Incident } from "@/lib/api";
+import {
+  captureOrganizationOperation,
+  createIncident,
+  isIgnorableRequestError,
+  listIncidents,
+  type Incident,
+} from "@/lib/api";
 
 export default function IncidentsPage() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -25,6 +31,7 @@ export default function IncidentsPage() {
     try {
       setIncidents(await listIncidents());
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to load incidents");
     } finally {
       setLoading(false);
@@ -38,13 +45,18 @@ export default function IncidentsPage() {
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
     if (!title.trim()) return;
+    const organizationContext = captureOrganizationOperation();
     setCreating(true);
     setError(null);
     try {
-      await createIncident({ title: title.trim(), severity: "medium" });
+      await createIncident(
+        { title: title.trim(), severity: "medium" },
+        organizationContext
+      );
       setTitle("");
       await load();
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to create incident");
     } finally {
       setCreating(false);

@@ -22,7 +22,9 @@ import {
   StatusBadge,
 } from "@/components/ui/Primitives";
 import {
+  captureOrganizationOperation,
   getIncidentWorkspace,
+  isIgnorableRequestError,
   isTerminalRunStatus,
   resolveIncident,
   startInvestigation,
@@ -69,7 +71,7 @@ export default function IncidentDetailPage() {
       try {
         await loadWorkspace();
       } catch (err) {
-        if (!active) return;
+        if (!active || isIgnorableRequestError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load incident");
       } finally {
         if (active) setLoading(false);
@@ -93,8 +95,8 @@ export default function IncidentDetailPage() {
       try {
         await loadWorkspace(selectedRunId ?? undefined);
         if (!active) return;
-      } catch {
-        if (!active) return;
+      } catch (err) {
+        if (!active || isIgnorableRequestError(err)) return;
         clearTimer();
         return;
       }
@@ -109,13 +111,15 @@ export default function IncidentDetailPage() {
   }, [workspace?.run, selectedRunId, loadWorkspace, clearTimer]);
 
   async function handleStart() {
+    const organizationContext = captureOrganizationOperation();
     setStarting(true);
     setError(null);
     try {
-      const started = await startInvestigation(incidentId);
+      const started = await startInvestigation(incidentId, organizationContext);
       setSelectedRunId(started.id);
       await loadWorkspace(started.id);
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to start investigation");
     } finally {
       setStarting(false);
@@ -123,12 +127,14 @@ export default function IncidentDetailPage() {
   }
 
   async function handleResolve() {
+    const organizationContext = captureOrganizationOperation();
     setResolving(true);
     setError(null);
     try {
-      await resolveIncident(incidentId);
+      await resolveIncident(incidentId, organizationContext);
       await loadWorkspace(selectedRunId ?? undefined);
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to resolve incident");
     } finally {
       setResolving(false);
@@ -141,6 +147,7 @@ export default function IncidentDetailPage() {
     try {
       await loadWorkspace(runId);
     } catch (err) {
+      if (isIgnorableRequestError(err)) return;
       setError(err instanceof Error ? err.message : "Failed to load run");
     }
   }

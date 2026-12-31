@@ -1,4 +1,5 @@
 import RequireAuth from "@/components/RequireAuth";
+import RequireOrganization from "@/components/RequireOrganization";
 import WorkspaceShell from "@/components/workspace/WorkspaceShell";
 
 export default function WorkspaceLayout({
@@ -8,7 +9,9 @@ export default function WorkspaceLayout({
 }) {
   return (
     <RequireAuth>
-      <WorkspaceShell>{children}</WorkspaceShell>
+      <RequireOrganization>
+        <WorkspaceShell>{children}</WorkspaceShell>
+      </RequireOrganization>
     </RequireAuth>
   );
 }
